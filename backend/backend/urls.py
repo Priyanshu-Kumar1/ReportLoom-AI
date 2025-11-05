@@ -12,4 +12,5 @@ urlpatterns = [
 
     path('api/auth/', include(authentication_urls)),
     path('api/llm/', include('llm.urls')),
+    path('api/ai/', include('ai.urls')),
 ]
