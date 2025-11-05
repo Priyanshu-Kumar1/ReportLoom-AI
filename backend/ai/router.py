@@ -1,0 +1,116 @@
+"""Tiered model router.
+
+fast tier    -> lightweight models, tried first for latency-sensitive work.
+quality tier -> Gemma, slower; used for polish and as the fallback.
+
+If every endpoint of a tier is down the router falls through to the other tier,
+so the app degrades to "slower" instead of "broken".
+"""
+import itertools
+import threading
+import time
+
+import requests
+
+from . import config
+
+
+class NoModelAvailable(Exception):
+    pass
+
+
+class Endpoint:
+    def __init__(self, url: str, tier: str):
+        self.url = url
+        self.tier = tier
+        self._ok = None
+        self._checked = 0.0
+        self._lock = threading.Lock()
+        self.latency_ms = None
+
+    def healthy(self, force: bool = False) -> bool:
+        now = time.time()
+        with self._lock:
+            if not force and self._ok is not None and now - self._checked < config.HEALTH_TTL:
+                return self._ok
+        ok, t0 = False, time.time()
+        try:
+            r = requests.get(f"{self.url}/health", timeout=3)
+            ok = r.status_code == 200
+        except requests.RequestException:
+            ok = False
+        with self._lock:
+            self._ok, self._checked = ok, time.time()
+            self.latency_ms = int((time.time() - t0) * 1000) if ok else None
+        return ok
+
+    def mark_down(self):
+        with self._lock:
+            self._ok, self._checked = False, time.time()
+
+
+class ModelRouter:
+    def __init__(self):
+        self.fast = [Endpoint(u, "fast") for u in config.FAST_URLS]
+        self.quality = [Endpoint(u, "quality") for u in config.QUALITY_URLS]
+        self._rr = itertools.count()
+        self._quality_slots = threading.BoundedSemaphore(config.MAX_QUALITY_INFLIGHT)
+
+    # ---- selection ----
+    def _order(self, prefer: str) -> list[Endpoint]:
+        first, second = (self.fast, self.quality) if prefer == "fast" else (self.quality, self.fast)
+        out = []
+        for group in (first, second):
+            live = [e for e in group if e.healthy()]
+            if live:
+                k = next(self._rr) % len(live)  # round-robin across live endpoints
+                live = live[k:] + live[:k]
+            out.extend(live)
+        return out
+
+    def status(self) -> dict:
+        def row(e):
+            return {"url": e.url, "tier": e.tier, "up": e.healthy(force=True), "latency_ms": e.latency_ms}
+
+        return {"fast": [row(e) for e in self.fast], "quality": [row(e) for e in self.quality]}
+
+    # ---- calls ----
+    def _post(self, ep: Endpoint, path: str, payload: dict) -> dict:
+        timeout = config.FAST_TIMEOUT if ep.tier == "fast" else config.QUALITY_TIMEOUT
+        r = requests.post(f"{ep.url}{path}", json=payload, timeout=timeout)
+        r.raise_for_status()
+        return r.json()
+
+    def _run(self, prefer: str, path: str, payload: dict) -> tuple[dict, str]:
+        errors = []
+        for ep in self._order(prefer):
+            slot = ep.tier == "quality"
+            if slot and not self._quality_slots.acquire(timeout=1):
+                errors.append(f"{ep.url}: busy")
+                continue
+            try:
+                return self._post(ep, path, payload), ep.tier
+            except requests.RequestException as e:
+                ep.mark_down()
+                errors.append(f"{ep.url}: {e}")
+            finally:
+                if slot:
+                    self._quality_slots.release()
+        raise NoModelAvailable("; ".join(errors) or "no model endpoints configured (set AI_FAST_URLS / AI_QUALITY_URL)")
+
+    def chat(self, messages: list[dict], prefer: str = "fast", max_tokens: int = 512, temperature: float = 0.4) -> tuple[str, str]:
+        data, tier = self._run(
+            prefer, "/v1/chat/completions",
+            {"messages": messages, "max_tokens": max_tokens, "temperature": temperature},
+        )
+        return data["choices"][0]["message"]["content"].strip(), tier
+
+    def complete(self, prompt: str, max_tokens: int, stop: list[str] | None = None, prefer: str = "fast") -> tuple[str, str]:
+        data, tier = self._run(
+            prefer, "/v1/completions",
+            {"prompt": prompt, "max_tokens": max_tokens, "temperature": 0.2, "stop": stop or ["\n\n"]},
+        )
+        return data["choices"][0]["text"], tier
+
+
+router = ModelRouter()
