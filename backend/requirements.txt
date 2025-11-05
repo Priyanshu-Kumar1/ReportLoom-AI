@@ -11,3 +11,7 @@ gunicorn
 uvicorn
 whitenoise[brotli]
 cloudinary
+requests
+beautifulsoup4
+psutil
+python-dotenv

@@ -54,3 +54,8 @@ frontend/.next/
 *.pyc
 certs/
 *.pem
+
+# AnalyDocs AI
+backend/ai/.cache/
+backend/ai/.env
+backend/db.local.sqlite3

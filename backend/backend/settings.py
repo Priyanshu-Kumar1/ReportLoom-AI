@@ -43,6 +43,7 @@ INSTALLED_APPS = [
     'authentication',
     'projectmanager',
     'llm',
+    'ai',
 ]
 
 MIDDLEWARE = [
@@ -84,22 +85,31 @@ if os.getenv("ENV") != "RENDER":
     from dotenv import load_dotenv
     load_dotenv()
 
-tmpPostgres = urlparse(os.getenv("DATABASE_URL"))
+tmpPostgres = urlparse(os.getenv("DATABASE_URL") or "")
 
 # Database
 # https://docs.djangoproject.com/en/4.2/ref/settings/#databases
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': tmpPostgres.path.replace('/', ''),
-        'USER': tmpPostgres.username,
-        'PASSWORD': tmpPostgres.password,
-        'HOST': tmpPostgres.hostname,
-        'PORT': 5432,
-        'OPTIONS': dict(parse_qsl(tmpPostgres.query)),
+if os.getenv("DATABASE_URL") and os.getenv("LOCAL_DEV") != "1":
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': tmpPostgres.path.replace('/', ''),
+            'USER': tmpPostgres.username,
+            'PASSWORD': tmpPostgres.password,
+            'HOST': tmpPostgres.hostname,
+            'PORT': 5432,
+            'OPTIONS': dict(parse_qsl(tmpPostgres.query)),
+        }
     }
-}
+else:
+    # Local development: no Postgres needed. Separate file, so the tracked db.sqlite3 is untouched.
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.local.sqlite3',
+        }
+    }
 
 
 # Password validation
