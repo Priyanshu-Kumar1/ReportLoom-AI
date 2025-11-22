@@ -52,3 +52,57 @@ def fetch_text(url: str) -> dict:
         return {"url": url, "ok": False, "error": str(e)[:200]}
 
 
+def chunk(text: str, size: int = config.CHUNK_CHARS) -> list[str]:
+    out, cur = [], ""
+    for para in text.split("\n"):
+        if len(cur) + len(para) > size and cur:
+            out.append(cur.strip())
+            cur = ""
+        cur += para + "\n"
+    if cur.strip():
+        out.append(cur.strip())
+    return out
+
+
+def _tok(s: str) -> list[str]:
+    return _WORD.findall(s.lower())
+
+
+def top_chunks(query: str, chunks: list[dict], k: int = config.TOP_K_CHUNKS) -> list[dict]:
+    """BM25 over chunk dicts {text, source}. Returns the k best, best first."""
+    if not chunks:
+        return []
+    docs = [_tok(c["text"]) for c in chunks]
+    avg = sum(len(d) for d in docs) / len(docs) or 1
+    df = Counter(t for d in docs for t in set(d))
+    n, q = len(docs), set(_tok(query))
+    k1, b = 1.5, 0.75
+    scored = []
+    for c, d in zip(chunks, docs):
+        tf = Counter(d)
+        s = 0.0
+        for t in q:
+            if t in tf:
+                idf = math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))
+                s += idf * tf[t] * (k1 + 1) / (tf[t] + k1 * (1 - b + b * len(d) / avg))
+        scored.append((s, c))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [c for s, c in scored[:k] if s > 0]
+
+
+def read_sources(urls: list[str]) -> tuple[list[dict], list[dict]]:
+    """Fetch URLs in parallel. Returns (chunks, per-url report)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    urls = urls[: config.WEB_MAX_URLS]
+    with ThreadPoolExecutor(max_workers=min(4, len(urls) or 1)) as ex:
+        pages = list(ex.map(fetch_text, urls))
+    chunks, report = [], []
+    for p in pages:
+        if p["ok"]:
+            cs = chunk(p["text"])
+            chunks += [{"text": c, "source": p["url"], "title": p["title"]} for c in cs]
+            report.append({"url": p["url"], "ok": True, "title": p["title"], "chunks": len(cs)})
+        else:
+            report.append({"url": p["url"], "ok": False, "error": p["error"]})
+    return chunks, report
