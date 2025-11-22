@@ -61,7 +61,6 @@ def main():
             LLAMA, "-m", path, "--host", "0.0.0.0", "--port", str(port),
             "--ctx-size", str(ctx * par),  # llama.cpp splits ctx across parallel slots
             "--parallel", str(par), "--gpu-layers", "999", "--threads", "2",
-            "--cache-ram", "128",  # keep the host prompt cache small
         ]
         print(f"[{name}] {' '.join(cmd)}", flush=True)
         procs.append((name, subprocess.Popen(cmd)))
