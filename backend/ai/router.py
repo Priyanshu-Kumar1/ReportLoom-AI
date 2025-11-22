@@ -83,9 +83,12 @@ class ModelRouter:
 
     def _run(self, prefer: str, path: str, payload: dict) -> tuple[dict, str]:
         errors = []
-        for ep in self._order(prefer):
+        order = self._order(prefer)
+        for i, ep in enumerate(order):
             slot = ep.tier == "quality"
-            if slot and not self._quality_slots.acquire(timeout=1):
+            # If other endpoints remain, skip a busy Gemma quickly; if it is the last option, queue for it.
+            wait = 1 if i < len(order) - 1 else config.QUALITY_TIMEOUT
+            if slot and not self._quality_slots.acquire(timeout=wait):
                 errors.append(f"{ep.url}: busy")
                 continue
             try:

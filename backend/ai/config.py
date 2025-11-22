@@ -32,7 +32,7 @@ HEALTH_TTL = float(os.getenv("AI_HEALTH_TTL", "15"))  # how long a health probe 
 
 # Parallelism. Gemma is started with --parallel 8, but we stay well below that.
 MAX_PARALLEL_SECTIONS = int(os.getenv("AI_MAX_PARALLEL_SECTIONS", "4"))
-MAX_QUALITY_INFLIGHT = int(os.getenv("AI_MAX_QUALITY_INFLIGHT", "2"))
+MAX_QUALITY_INFLIGHT = int(os.getenv("AI_MAX_QUALITY_INFLIGHT", "4"))
 
 # Resource guard: refuse heavy work instead of filling RAM or disk.
 MIN_FREE_RAM_MB = int(os.getenv("AI_MIN_FREE_RAM_MB", "1200"))
