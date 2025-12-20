@@ -63,3 +63,40 @@
     }, 700);
   });
 
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab' && current && editableAtCaret()) {
+      e.preventDefault();
+      document.execCommand('insertText', false, current);
+      hide();
+    } else if (e.key === 'Escape') hide();
+  }, true);
+  document.addEventListener('mousedown', hide);
+
+  // ---------- Generate panel ----------
+  function el(tag, props = {}, children = []) {
+    const n = Object.assign(document.createElement(tag), props);
+    children.forEach((c) => n.append(c));
+    return n;
+  }
+
+  function openGenerate() {
+    if (document.getElementById('ai-gen')) return;
+    const topic = el('input', { placeholder: 'Topic (e.g. Impact of solar power in India)' });
+    const data = el('textarea', { placeholder: 'Your data / notes (optional)', rows: 4 });
+    const urls = el('textarea', { placeholder: 'News/article URLs, one per line (optional, max 5)', rows: 3 });
+    const mode = el('select', {}, [
+      el('option', { value: 'fast', textContent: 'Fast: small models only' }),
+      el('option', { value: 'balanced', textContent: 'Balanced: + Gemma polish on intro/conclusion', selected: true }),
+      el('option', { value: 'quality', textContent: 'Quality: Gemma polishes every section (slow)' }),
+    ]);
+    const status = el('div', { style: 'font-size:12px;color:#6b7280;min-height:16px' });
+    const go = el('button', { textContent: 'Generate', style: 'padding:8px 14px;background:#2563eb;color:#fff;border:0;border-radius:6px;cursor:pointer' });
+    const close = el('button', { textContent: 'Close', style: 'padding:8px 14px;border:1px solid #d1d5db;background:#fff;border-radius:6px;cursor:pointer' });
+    const box = el('div', {
+      style: 'display:grid;gap:10px;width:min(520px,92vw);padding:18px;background:#fff;color:#111;border-radius:10px;font:14px system-ui,sans-serif',
+    }, [el('b', { textContent: '✨ Generate a document' }), topic, data, urls, mode, status, el('div', { style: 'display:flex;gap:8px' }, [go, close])]);
+    [topic, data, urls, mode].forEach((n) => (n.style.cssText = 'padding:8px;border:1px solid #d1d5db;border-radius:6px;font:inherit;width:100%;box-sizing:border-box'));
+    const wrap = el('div', { id: 'ai-gen', style: 'position:fixed;inset:0;background:rgba(0,0,0,.45);display:grid;place-items:center;z-index:10000' }, [box]);
+    document.body.appendChild(wrap);
+    close.onclick = () => wrap.remove();
+
