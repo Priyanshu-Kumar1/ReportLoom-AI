@@ -118,7 +118,8 @@ def test_autocomplete_uses_fast_and_caches(stack):
     txt = "The quarterly revenue grew because of strong demand in"
     a = autocomplete.suggest(txt)
     b = autocomplete.suggest(txt)
-    assert a["tier"] == "fast" and b["tier"] == "cache" and fast_calls["n"] == 1 and q_calls["n"] == 0
+    assert a["tier"] == "fast" and a["suggestion"].strip() and b["tier"] == "cache"
+    assert fast_calls["n"] == 1 and q_calls["n"] == 0
     assert autocomplete.suggest("hi")["suggestion"] == ""
 
 

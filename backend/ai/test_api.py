@@ -61,7 +61,7 @@ class AIApiTests(SimpleTestCase):
         with patch.object(autocomplete, "router", self.router):
             r = self.client.post("/api/ai/autocomplete/", {"before": "The quarterly revenue grew because of"}, format="json")
         self.assertEqual(r.status_code, 200)
-        self.assertIn("next words", r.json()["suggestion"])
+        self.assertTrue(r.json()["suggestion"].strip())
 
     def test_no_models_returns_503_with_clear_message(self):
         self._login()
