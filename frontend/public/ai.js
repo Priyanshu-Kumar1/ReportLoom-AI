@@ -100,3 +100,41 @@
     document.body.appendChild(wrap);
     close.onclick = () => wrap.remove();
 
+    go.onclick = async () => {
+      if (!topic.value.trim()) { status.textContent = 'Please enter a topic.'; return; }
+      go.disabled = true;
+      status.textContent = 'Planning, reading sources and writing sections in parallel…';
+      try {
+        const out = await post('generate', {
+          topic: topic.value, data: data.value, mode: mode.value,
+          urls: urls.value.split('\n').map((s) => s.trim()).filter(Boolean),
+        });
+        insertDocument(out);
+        wrap.remove();
+      } catch (e) {
+        status.textContent = '⚠ ' + e.message;
+        go.disabled = false;
+      }
+    };
+  }
+
+  function insertDocument(doc) {
+    const body = el('div', { contentEditable: 'true', style: 'padding:24px 32px;outline:none' });
+    body.append(el('h1', { textContent: doc.title }));
+    doc.sections.forEach((s) => {
+      body.append(el('h2', { textContent: s.heading }));
+      s.text.split(/\n{2,}/).forEach((p) => p.trim() && body.append(el('p', { textContent: p.trim() })));
+    });
+    const used = (doc.sources || []).filter((s) => s.ok);
+    if (used.length) {
+      body.append(el('h2', { textContent: 'Sources' }));
+      const ul = el('ul');
+      used.forEach((s) => ul.append(el('li', { textContent: s.title || s.url })));
+      body.append(ul);
+    }
+    page.appendChild(body);
+    body.scrollIntoView({ behavior: 'smooth' });
+  }
+
+  window.openAIGenerate = openGenerate;
+})();
