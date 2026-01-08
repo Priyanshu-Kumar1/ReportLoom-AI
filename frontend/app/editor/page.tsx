@@ -32,6 +32,7 @@ declare global {
     bringToFront?: () => void
     sendToBack?: () => void
     showMore?: () => void
+    openAIGenerate?: () => void
   }
 }
 
@@ -79,7 +80,13 @@ export default function EditorPage() {
     dragSelection.defer = true
     document.body.appendChild(dragSelection)
 
+    const aiScript = document.createElement('script')
+    aiScript.src = '/ai.js'
+    aiScript.defer = true
+    document.body.appendChild(aiScript)
+
     return () => {
+      document.body.removeChild(aiScript)
       document.body.removeChild(chart)
       document.body.removeChild(editorScript)
       document.body.removeChild(resizeScript)
@@ -106,6 +113,10 @@ export default function EditorPage() {
             <option value="Legal">Legal (216×356mm)</option>
           </select>
         </div>
+        <button className="ribbon-element" style={{ marginLeft: 'auto', padding: '4px 12px' }}
+          onClick={() => window.openAIGenerate?.()} title="Generate a document with AI">
+          ✨ Generate
+        </button>
       </div>
 
       <div className="ribbon-layout">
