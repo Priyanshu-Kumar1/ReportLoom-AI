@@ -103,7 +103,7 @@ export default function EditorPage() {
       
       <div id="navbar">
         <a href="#" className="logo">
-          <Image src="/assets/logo-light.svg" id="logo" alt="AnalyDocs Logo" />
+          <Image src="/assets/logo-light.svg" id="logo" alt="AnalyDocs Logo" width={140} height={36} />
         </a>
         <div className='page-size'>
           Page Size:

@@ -18,7 +18,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       </head>
       <body className={inter.className}>
         {children}
-        <Script id="feather-icons" dangerouslySetInnerHTML={{ __html: `feather.replace();` }} />
+        <Script id="feather-icons" dangerouslySetInnerHTML={{ __html: `window.addEventListener('load', function () { if (window.feather) window.feather.replace(); });` }} />
       </body>
     </html>
   )
