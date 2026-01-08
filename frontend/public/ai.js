@@ -1,7 +1,9 @@
 // AnalyDocs AI: autocomplete + "Generate document" panel.
 // API base: set window.ANALYDOCS_API before this script loads (e.g. http://localhost:8000).
 (() => {
-  const API = (window.ANALYDOCS_API || 'https://analydocs.onrender.com').replace(/\/$/, '');
+  let stored = null;
+  try { stored = localStorage.getItem('ANALYDOCS_API'); } catch (e) { /* storage blocked */ }
+  const API = (window.ANALYDOCS_API || stored || 'https://analydocs.onrender.com').replace(/\/$/, '');
   const page = document.getElementById('page');
   if (!page) return;
 
@@ -119,15 +121,19 @@
   }
 
   function insertDocument(doc) {
-    const body = el('div', { contentEditable: 'true', style: 'padding:24px 32px;outline:none' });
-    body.append(el('h1', { textContent: doc.title }));
+    // The app's CSS reset flattens headings, so style them explicitly.
+    const H1 = 'font-size:28px;font-weight:700;margin:0 0 14px;line-height:1.25';
+    const H2 = 'font-size:20px;font-weight:700;margin:20px 0 8px;line-height:1.3';
+    const P = 'margin:0 0 10px;line-height:1.55;overflow-wrap:anywhere';
+    const body = el('div', { contentEditable: 'true', style: 'padding:24px 32px;outline:none;box-sizing:border-box;width:100%;max-width:100%' });
+    body.append(el('h1', { textContent: doc.title, style: H1 }));
     doc.sections.forEach((s) => {
-      body.append(el('h2', { textContent: s.heading }));
-      s.text.split(/\n{2,}/).forEach((p) => p.trim() && body.append(el('p', { textContent: p.trim() })));
+      body.append(el('h2', { textContent: s.heading, style: H2 }));
+      s.text.split(/\n{2,}/).forEach((p) => p.trim() && body.append(el('p', { textContent: p.trim(), style: P })));
     });
     const used = (doc.sources || []).filter((s) => s.ok);
     if (used.length) {
-      body.append(el('h2', { textContent: 'Sources' }));
+      body.append(el('h2', { textContent: 'Sources', style: H2 }));
       const ul = el('ul');
       used.forEach((s) => ul.append(el('li', { textContent: s.title || s.url })));
       body.append(ul);
