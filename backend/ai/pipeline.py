@@ -150,6 +150,119 @@ def make_outline(topic, title, style, roles, budgets, data, chunks):
     return out, dict(tier=r["tier"], url=r["url"], ms=r["ms"])
 
 
+def write_section(ctx: dict, spec: dict, headings: list[str], chunks, fact_lines) -> dict:
+    topic, title, data = ctx["topic"], ctx["title"], ctx["data"]
+    hits = top_chunks(f"{topic} {spec['heading']} {' '.join(spec['points'])}", chunks)
+    src_index = {s["url"]: s["n"] for s in ctx["source_list"]}
+    notes = "\n---\n".join(f"[{src_index.get(h['source'], '?')}] {h['text']}" for h in hits) or "(no web notes)"
+    facts = ("\nComputed data facts (quote these exactly):\n" + "\n".join(fact_lines)) \
+        if fact_lines and spec["role"] in ("results", "findings", "discussion", "body") else ""
+    fig_note = ""
+    if ctx["figures"] and spec["role"] in ("results", "findings"):
+        fig_note = "\nFigures that will appear in this section: " + "; ".join(f["caption"] for f in ctx["figures"]) + \
+                   " Refer to them by number in the text."
+    target = spec["target_words"]
+    user = (
+        f"Document title: {title}\nTopic: {topic}\nAll sections: {', '.join(headings)}\n"
+        f"Write the section: {spec['heading']}\nPurpose: {templates.ROLES[spec['role']]['brief']}\n"
+        f"Cover these points in order: " + "; ".join(spec["points"]) + "\n"
+        f"Length: about {target} words (no more than {int(target * 1.2)}, at least {int(target * 0.8)}).\n"
+        f"User data:\n{data[:3000] or '(none)'}\nNotes:\n{notes}{facts}{fig_note}"
+    )
+    msgs = [{"role": "system", "content": WRITE_SYS}, {"role": "user", "content": user}]
+    max_tok = min(1200, int(target * 1.8) + 80)
+    t0 = time.time()
+    r = router.chat_ex(msgs, prefer="fast", max_tokens=max_tok, temperature=0.5)
+    text, expanded = _clean_text(r["text"], spec["heading"]), False
+    if _words(text) < target * 0.6:  # small models tend to under-write: ask once for more depth
+        r2 = router.chat_ex(msgs + [
+            {"role": "assistant", "content": text},
+            {"role": "user", "content": f"This is too short. Rewrite the complete section at about {target} words "
+                                        "with more depth, explanation and concrete detail from the notes. Return only the section text."},
+        ], prefer="fast", max_tokens=max_tok, temperature=0.5)
+        t2 = _clean_text(r2["text"], spec["heading"])
+        if _words(t2) > _words(text):
+            text, r, expanded = t2, r2, True
+    text = _trim_to_budget(_clean_citations(text, len(ctx["source_list"])), target)
+    return dict(heading=spec["heading"], role=spec["role"], text=text, words=_words(text), tier=r["tier"], url=r["url"],
+                ms=int((time.time() - t0) * 1000), fallbacks=r["fallbacks"], expanded=expanded,
+                cites=sorted({int(n) for n in re.findall(r"\[(\d{1,2})\]", text)}),
+                unverified=ungrounded_numbers(text, ctx["corpus"]))
+
+
+def write_abstract(ctx, sections):
+    label = templates.STYLES[ctx["style"]]["abstract_label"]
+    body = "\n\n".join(f"{s['heading']}: {s['text'][:450]}" for s in sections)
+    user = (f"Title: {ctx['title']}\nWrite the {label} for this document in ONE paragraph of about "
+            f"{templates.ABSTRACT_WORDS} words: state the problem, the approach, the main findings and the "
+            f"significance. No citations, no bullet points, no heading.\n\nDocument content:\n{body}")
+    r = router.chat_ex([{"role": "system", "content": "You write precise, self-contained abstracts. Use only facts present in the content."},
+                        {"role": "user", "content": user}], prefer="fast", max_tokens=380, temperature=0.3)
+    return dict(text=_clean_text(r["text"]).replace("\n", " "), tier=r["tier"], url=r["url"], ms=r["ms"])
+
+
+def polish(text: str, what: str) -> dict:
+    r = router.chat_ex(
+        [{"role": "system", "content": "You are a meticulous editor. Improve clarity, flow and academic tone. Keep every fact, number, "
+                                       "[n] citation marker and LaTeX formula unchanged. Return only the revised text."},
+         {"role": "user", "content": text}],
+        prefer="quality", max_tokens=min(1400, int(_words(text) * 2) + 120), temperature=0.3)
+    return dict(text=_clean_text(r["text"]), tier=r["tier"], url=r["url"], ms=r["ms"])
+
+
+# ---------------------------------------------------------------------------------------------
+def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, mode: str = "balanced",
+                    style: str = "ieee", pages: int | None = None):
+    """Generator of event dicts. The final event is {"type": "done", "result": {...}}."""
+    t_all = time.time()
+    style = style if style in templates.STYLES else "ieee"
+    pages = templates.clamp_pages(pages) if pages else None
+    urls = urls or []
+    yield _ev("start", topic=topic, mode=mode, style=style, style_label=templates.STYLES[style]["label"],
+              models=router.status())
+
+    yield _ev("step", id="resources", status="start", label="Checking server resources")
+    snap = guard.check()
+    yield _ev("step", id="resources", status="done", detail=snap)
+
+    # ---- sources
+    chunks, source_rows = [], []
+    if urls:
+        yield _ev("step", id="sources", status="start", label=f"Reading {min(len(urls), config.WEB_MAX_URLS)} source(s)", urls=urls[: config.WEB_MAX_URLS])
+        for page in iter_pages(urls):
+            cs, row = page_to_chunks(page)
+            chunks += cs
+            source_rows.append(row)
+            yield _ev("source", **row)
+        yield _ev("step", id="sources", status="done", detail=dict(ok=sum(r["ok"] for r in source_rows), chunks=len(chunks)))
+    source_list = []
+    for row in source_rows:
+        if row["ok"]:
+            source_list.append(dict(n=len(source_list) + 1, title=row.get("title") or row["url"], url=row["url"]))
+
+    # ---- sizing
+    yield _ev("step", id="sizing", status="start", label="Deciding title, length and keywords")
+    size = size_document(topic, data, len(source_list), style, pages, chunks)
+    yield _ev("step", id="sizing", status="done", detail=size)
+    pages = size["pages"]
+
+    # ---- outline
+    roles = templates.roles_for(style, pages)
+    budgets = templates.word_budgets(style, pages, roles)
+    yield _ev("step", id="outline", status="start", label=f"Planning the structure ({len(roles)} sections, about {pages} page(s))")
+    outline, omd = make_outline(topic, size["title"], style, roles, budgets, data, chunks)
+    yield _ev("step", id="outline", status="done", detail=dict(sections=outline, **omd))
+
+    # ---- figures (computed from the user's own numbers, never invented)
+    figures, fact_lines = charts.build_figures(data, topic)
+    yield _ev("step", id="figures", status="done",
+              label="Figures", detail=dict(count=len(figures), note=("Built from the numbers you supplied" if figures
+                                                                      else "No numeric series in your data, so no chart is needed")))
+
+    corpus = "\n".join([topic, data, "\n".join(fact_lines)] + [c["text"] for c in chunks])
+    ctx = dict(topic=topic, title=size["title"], data=data, style=style, source_list=source_list, figures=figures, corpus=corpus)
+    headings = [o["heading"] for o in outline]
+
     if mode in ("balanced", "quality"):
         targets = range(len(sections)) if mode == "quality" else {0, len(sections) - 1}
         for i in targets:
