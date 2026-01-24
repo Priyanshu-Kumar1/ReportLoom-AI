@@ -1,29 +1,55 @@
-"""Plan -> parallel write -> (optional) quality polish.
+"""Structured document generation (IEEE-style paper / report / article).
 
-Latency strategy (Gemma is slow, so it is NOT on the critical path):
-  1. planner     : fast tier, tiny JSON outline
-  2. sections    : fast tier, N in parallel, each grounded on retrieved web chunks
-  3. polish      : quality tier, one short pass, only in mode="quality"
-Every step falls back to the other tier if its own tier is down.
+Flow (every step is reported as an event so the UI can show exactly what is happening):
+  resources -> sources -> sizing -> outline -> figures -> sections (parallel) -> abstract
+            -> polish (Gemma, mode dependent) -> references -> done
+
+Latency strategy: small fast models do sizing, outline, section drafting and the abstract. Gemma is
+only used for the optional polish pass and as a fallback, so it is never on the critical path.
 """
+import datetime
 import json
+import queue
 import re
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import config, guard
-from .router import router
-from .web import read_sources, top_chunks
+from . import charts, config, guard, templates
+from .router import NoModelAvailable, router
+from .web import iter_pages, page_to_chunks, top_chunks
 
-PLAN_SYS = (
-    "You plan documents. Reply with ONLY JSON: "
-    '{"title": str, "sections": [{"heading": str, "goal": str}]}. '
-    "3 to 6 sections, no extra text."
+LATEX_RULE = (
+    "Mathematics: only when the content really needs a formula, write it in LaTeX, inline as $...$ or as a "
+    "display equation on its own line as $$...$$. Never use LaTeX for ordinary prose."
+)
+
+SIZE_SYS = (
+    "You size and title documents. Reply with ONLY JSON: "
+    '{"title": str, "pages": int, "keywords": [str]}. '
+    "pages: 1-2 for narrow or simple topics, 3-4 for typical topics, 5-6 for broad or technical topics or "
+    "when a lot of source material or data is supplied. keywords: 4-6 index terms. title: specific and professional."
+)
+OUTLINE_SYS = (
+    "You are a technical editor outlining a document. Reply with ONLY JSON: "
+    '{"sections": [{"heading": str, "points": [str]}]}. Return exactly the requested number of sections in '
+    "the requested order. Each section gets 3-4 specific points that it must cover. Keep standard names for "
+    "Introduction and Conclusion; make other headings specific to the topic."
 )
 WRITE_SYS = (
-    "You write one section of a document. Write clear, factual prose in 1-3 short paragraphs. "
-    "Use ONLY the given notes and facts for specifics; if they lack data, stay general and do not invent numbers. "
-    "Do not repeat the heading."
+    "You are an expert author writing one section of a complete, publication-quality document. "
+    "Write substantive, well-organised prose in several full paragraphs separated by blank lines. "
+    "Use ONLY the supplied notes, data and facts for specifics: never invent statistics, dates, names, quotes "
+    "or sources. If a number is not in the supplied notes, data or facts, do NOT write any number: use words "
+    "such as 'substantially' or 'a large share' instead. Do not repeat the section heading. "
+    "Do not write bullet lists unless the content is truly a list. "
+    "Cite a source as [n] only for facts that come from the note numbered n. " + LATEX_RULE
 )
+
+
+# ---------------------------------------------------------------------------------------------
+def _ev(type_: str, **kw) -> dict:
+    return {"type": type_, **kw}
 
 
 def _json_from(text: str) -> dict | None:
@@ -36,35 +62,15 @@ def _json_from(text: str) -> dict | None:
         return None
 
 
-def make_plan(topic: str, data: str, chunks: list[dict]) -> tuple[dict, str]:
-    ctx = "\n".join(c["text"][:300] for c in top_chunks(topic, chunks, 3))
-    user = f"Topic: {topic}\nUser data: {data[:1500]}\nSource notes:\n{ctx}"
-    text, tier = router.chat(
-        [{"role": "system", "content": PLAN_SYS}, {"role": "user", "content": user}],
-        prefer="fast", max_tokens=400, temperature=0.2,
-    )
-    plan = _json_from(text)
-    if not plan or not plan.get("sections"):  # small models sometimes slip: fall back to a sane outline
-        plan = {
-            "title": topic,
-            "sections": [{"heading": h, "goal": h} for h in ("Overview", "Key points", "Analysis", "Conclusion")],
-        }
-    plan["sections"] = plan["sections"][:6]
-    return plan, tier
+def _words(s: str) -> int:
+    return len(s.split())
 
 
-def write_section(topic: str, data: str, section: dict, chunks: list[dict]) -> dict:
-    hits = top_chunks(f"{topic} {section['heading']} {section.get('goal', '')}", chunks)
-    notes = "\n---\n".join(h["text"] for h in hits) or "(no web notes)"
-    user = (
-        f"Document topic: {topic}\nSection: {section['heading']}\nGoal: {section.get('goal', '')}\n"
-        f"User data: {data[:1500]}\nNotes:\n{notes}"
-    )
-    text, tier = router.chat(
-        [{"role": "system", "content": WRITE_SYS}, {"role": "user", "content": user}],
-        prefer="fast", max_tokens=450, temperature=0.5,
-    )
-    return {"heading": section["heading"], "text": text, "tier": tier, "sources": sorted({h["source"] for h in hits})}
+def _clean_citations(text: str, n_sources: int) -> str:
+    """Drop [n] markers that point at a source that does not exist (small models invent them)."""
+    def repl(m):
+        return m.group(0) if 1 <= int(m.group(1)) <= n_sources else ""
+    return re.sub(r"\s*\[(\d{1,2})\]", repl, text)
 
 
 def polish(heading: str, text: str) -> tuple[str, str]:
