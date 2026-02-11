@@ -354,10 +354,47 @@ def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, m
     # ---- the abstract is the most visible part, so the larger model polishes it last (sections were
     #      already polished in the background while the others were still being written)
     if mode in ("balanced", "quality"):
-        targets = range(len(sections)) if mode == "quality" else {0, len(sections) - 1}
-        for i in targets:
-            try:
-                sections[i]["text"], sections[i]["tier"] = polish(sections[i]["heading"], sections[i]["text"])
-            except Exception:  # polish is optional; keep the fast draft
-                pass
-    return {"title": plan.get("title", topic), "plan_tier": plan_tier, "sections": sections, "sources": source_report}
+        yield _ev("polish", status="start", name=templates.STYLES[style]["abstract_label"])
+        try:
+            pa = polish(abstract, "abstract")
+            abstract = pa["text"] or abstract
+            yield _ev("polish", status="done", name=templates.STYLES[style]["abstract_label"], tier=pa["tier"], url=pa["url"], ms=pa["ms"])
+        except Exception as e:  # noqa: BLE001 - the fast draft stays
+            yield _ev("polish", status="failed", name=templates.STYLES[style]["abstract_label"], error=str(e)[:160])
+        yield _ev("step", id="polish", status="done", detail=dict(parts=polished_count + 1))
+
+    # ---- references: only sources that were really fetched; never invented
+    today = datetime.date.today()
+    references = [dict(n=s["n"], title=s["title"], url=s["url"], accessed=today.strftime("%b. %d, %Y")) for s in source_list]
+    yield _ev("step", id="references", status="done",
+              label="References", detail=dict(count=len(references),
+                                              note="Only sources that were actually read are listed" if references else "No sources supplied, so no reference list"))
+
+    numbered = []
+    for i, s in enumerate(sections):
+        numbered.append({**s, "number": templates.number_label(style, i + 1) if style != "article" else ""})
+
+    tiers: dict[str, int] = {}
+    for s in sections:
+        if s["tier"]:
+            tiers[s["tier"]] = tiers.get(s["tier"], 0) + 1
+    result = dict(
+        title=size["title"], style=style, style_label=templates.STYLES[style]["label"], pages_target=pages,
+        abstract_label=templates.STYLES[style]["abstract_label"], abstract=abstract,
+        keywords=size["keywords"] if templates.STYLES[style]["has_keywords"] else [],
+        sections=numbered, figures=figures, references=references, sources=source_rows,
+        plan_tier=size["tier"], numbering=templates.STYLES[style]["numbering"],
+        stats=dict(ms=int((time.time() - t_all) * 1000), words=sum(s["words"] for s in sections) + _words(abstract),
+                   tiers=tiers, failed_sections=failures, unverified_numbers=sum(len(s["unverified"]) for s in sections)),
+    )
+    yield _ev("done", result=result)
+
+
+def generate(topic: str, data: str = "", urls: list[str] | None = None, mode: str = "balanced",
+             style: str = "ieee", pages: int | None = None) -> dict:
+    """Blocking wrapper: returns the final result (errors propagate as exceptions)."""
+    result = None
+    for ev in generate_stream(topic, data, urls, mode, style, pages):
+        if ev["type"] == "done":
+            result = ev["result"]
+    return result
