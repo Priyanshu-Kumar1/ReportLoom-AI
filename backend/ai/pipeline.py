@@ -263,6 +263,96 @@ def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, m
     ctx = dict(topic=topic, title=size["title"], data=data, style=style, source_list=source_list, figures=figures, corpus=corpus)
     headings = [o["heading"] for o in outline]
 
+    # ---- sections in parallel; the big model polishes finished sections in the background
+    polish_roles = {"balanced": {"intro", "conclusion"}, "quality": {o["role"] for o in outline}}.get(mode, set())
+    yield _ev("step", id="sections", status="start", label=f"Writing {len(outline)} sections in parallel")
+    q: queue.Queue = queue.Queue()
+    gate = threading.Semaphore(config.MAX_PARALLEL_SECTIONS)          # at most N sections written at once
+    pool = ThreadPoolExecutor(max_workers=config.MAX_PARALLEL_SECTIONS + config.MAX_QUALITY_INFLIGHT)
+    pending = 0
+
+    def submit(key, job):
+        nonlocal pending
+        pending += 1
+
+        def run():
+            try:
+                q.put(("done", key, job()))
+            except Exception as e:  # noqa: BLE001 - reported to the UI as a failure event
+                q.put(("fail", key, e))
+        pool.submit(run)
+
+    def section_job(i, spec):
+        def job():
+            with gate:
+                q.put(("start", ("sec", i), None))
+                return write_section(ctx, spec, headings, chunks, fact_lines)
+        return job
+
+    def polish_job(i, text):
+        def job():
+            q.put(("start", ("pol", i), None))
+            return polish(text, outline[i]["heading"])
+        return job
+
+    sections = [None] * len(outline)
+    failures, polished_count = 0, 0
+    try:
+        for i, spec in enumerate(outline):
+            submit(("sec", i), section_job(i, spec))
+        while pending:
+            kind, (typ, i), val = q.get()
+            if kind != "start":
+                pending -= 1
+            if typ == "sec":
+                if kind == "start":
+                    yield _ev("section", index=i, status="start", heading=outline[i]["heading"], role=outline[i]["role"],
+                              target_words=outline[i]["target_words"])
+                elif kind == "done":
+                    sections[i] = val
+                    yield _ev("section", index=i, status="done", heading=val["heading"], tier=val["tier"], url=val["url"],
+                              ms=val["ms"], words=val["words"], target_words=outline[i]["target_words"],
+                              expanded=val["expanded"], fallbacks=val["fallbacks"], preview=val["text"][:220],
+                              unverified=val["unverified"])
+                    if outline[i]["role"] in polish_roles and val["text"]:
+                        if not polished_count:
+                            yield _ev("step", id="polish", status="start", label="Polishing key parts with the larger model (in the background)")
+                        polished_count += 1
+                        submit(("pol", i), polish_job(i, val["text"]))
+                else:
+                    failures += 1
+                    sections[i] = dict(heading=outline[i]["heading"], role=outline[i]["role"], text="", words=0, tier=None,
+                                       url=None, ms=0, fallbacks=[], expanded=False, cites=[], unverified=[], failed=str(val)[:200])
+                    yield _ev("section", index=i, status="failed", heading=outline[i]["heading"], error=str(val)[:200])
+            else:  # background polish of a finished section
+                name = outline[i]["heading"]
+                if kind == "start":
+                    yield _ev("polish", status="start", name=name)
+                elif kind == "done":
+                    if val["text"]:
+                        sections[i]["text"] = _clean_citations(val["text"], len(source_list))
+                        sections[i]["words"] = _words(sections[i]["text"])
+                        sections[i]["tier"], sections[i]["polished"] = val["tier"], True
+                        sections[i]["unverified"] = ungrounded_numbers(sections[i]["text"], corpus)
+                    yield _ev("polish", status="done", name=name, tier=val["tier"], url=val["url"], ms=val["ms"],
+                              unverified=sections[i]["unverified"])
+                else:
+                    polished_count -= 1
+                    yield _ev("polish", status="failed", name=name, error=str(val)[:160])  # the fast draft stays
+    finally:
+        pool.shutdown(wait=False)
+    if failures == len(outline):
+        raise NoModelAvailable("every section failed; check that the models are running")
+    yield _ev("step", id="sections", status="done", detail=dict(failed=failures))
+
+    # ---- abstract (needs the finished sections)
+    yield _ev("step", id="abstract", status="start", label=f"Writing the {templates.STYLES[style]['abstract_label'].lower()}")
+    ab = write_abstract(ctx, [s for s in sections if s["text"]])
+    yield _ev("step", id="abstract", status="done", detail=dict(tier=ab["tier"], url=ab["url"], ms=ab["ms"], words=_words(ab["text"])))
+    abstract = ab["text"]
+
+    # ---- the abstract is the most visible part, so the larger model polishes it last (sections were
+    #      already polished in the background while the others were still being written)
     if mode in ("balanced", "quality"):
         targets = range(len(sections)) if mode == "quality" else {0, len(sections) - 1}
         for i in targets:
