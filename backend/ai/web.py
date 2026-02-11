@@ -31,7 +31,16 @@ def _safe_url(url: str) -> bool:
 
 
 def fetch_text(url: str) -> dict:
-    """Download one page (size-capped) and return its readable text."""
+    """Download one page (size-capped) and return its readable text (with timing)."""
+    import time
+
+    t0 = time.time()
+    out = _fetch_text(url)
+    out["ms"] = int((time.time() - t0) * 1000)
+    return out
+
+
+def _fetch_text(url: str) -> dict:
     if not _safe_url(url):
         return {"url": url, "ok": False, "error": "blocked or invalid URL"}
     try:
@@ -90,19 +99,33 @@ def top_chunks(query: str, chunks: list[dict], k: int = config.TOP_K_CHUNKS) -> 
     return [c for s, c in scored[:k] if s > 0]
 
 
-def read_sources(urls: list[str]) -> tuple[list[dict], list[dict]]:
-    """Fetch URLs in parallel. Returns (chunks, per-url report)."""
-    from concurrent.futures import ThreadPoolExecutor
+def iter_pages(urls: list[str]):
+    """Fetch URLs in parallel, yielding each page dict as soon as it finishes."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
 
     urls = urls[: config.WEB_MAX_URLS]
-    with ThreadPoolExecutor(max_workers=min(4, len(urls) or 1)) as ex:
-        pages = list(ex.map(fetch_text, urls))
+    if not urls:
+        return
+    with ThreadPoolExecutor(max_workers=min(4, len(urls))) as ex:
+        for fut in as_completed([ex.submit(fetch_text, u) for u in urls]):
+            yield fut.result()
+
+
+def page_to_chunks(p: dict) -> tuple[list[dict], dict]:
+    """Turn one fetched page into (chunks, report row)."""
+    if not p["ok"]:
+        return [], {"url": p["url"], "ok": False, "error": p["error"], "ms": p.get("ms")}
+    cs = chunk(p["text"])
+    chunks = [{"text": c, "source": p["url"], "title": p["title"]} for c in cs]
+    return chunks, {"url": p["url"], "ok": True, "title": p["title"], "chunks": len(cs),
+                    "chars": len(p["text"]), "ms": p.get("ms")}
+
+
+def read_sources(urls: list[str]) -> tuple[list[dict], list[dict]]:
+    """Fetch URLs in parallel. Returns (chunks, per-url report)."""
     chunks, report = [], []
-    for p in pages:
-        if p["ok"]:
-            cs = chunk(p["text"])
-            chunks += [{"text": c, "source": p["url"], "title": p["title"]} for c in cs]
-            report.append({"url": p["url"], "ok": True, "title": p["title"], "chunks": len(cs)})
-        else:
-            report.append({"url": p["url"], "ok": False, "error": p["error"]})
+    for p in iter_pages(urls):
+        cs, row = page_to_chunks(p)
+        chunks += cs
+        report.append(row)
     return chunks, report

@@ -81,7 +81,8 @@ class ModelRouter:
         r.raise_for_status()
         return r.json()
 
-    def _run(self, prefer: str, path: str, payload: dict) -> tuple[dict, str]:
+    def _run(self, prefer: str, path: str, payload: dict) -> tuple[dict, Endpoint, int, list[str]]:
+        """Returns (json, endpoint used, latency ms, failed attempts before success)."""
         errors = []
         order = self._order(prefer)
         for i, ep in enumerate(order):
@@ -91,8 +92,10 @@ class ModelRouter:
             if slot and not self._quality_slots.acquire(timeout=wait):
                 errors.append(f"{ep.url}: busy")
                 continue
+            t0 = time.time()
             try:
-                return self._post(ep, path, payload), ep.tier
+                data = self._post(ep, path, payload)
+                return data, ep, int((time.time() - t0) * 1000), errors
             except requests.RequestException as e:
                 ep.mark_down()
                 errors.append(f"{ep.url}: {e}")
@@ -101,19 +104,29 @@ class ModelRouter:
                     self._quality_slots.release()
         raise NoModelAvailable("; ".join(errors) or "no model endpoints configured (set AI_FAST_URLS / AI_QUALITY_URL)")
 
-    def chat(self, messages: list[dict], prefer: str = "fast", max_tokens: int = 512, temperature: float = 0.4) -> tuple[str, str]:
-        data, tier = self._run(
+    def chat_ex(self, messages: list[dict], prefer: str = "fast", max_tokens: int = 512, temperature: float = 0.4) -> dict:
+        """Like chat() but also reports which endpoint answered, how long it took and any fallbacks."""
+        data, ep, ms, tried = self._run(
             prefer, "/v1/chat/completions",
             {"messages": messages, "max_tokens": max_tokens, "temperature": temperature},
         )
-        return data["choices"][0]["message"]["content"].strip(), tier
+        usage = data.get("usage") or {}
+        return {
+            "text": data["choices"][0]["message"]["content"].strip(),
+            "tier": ep.tier, "url": ep.url, "ms": ms, "fallbacks": tried,
+            "tokens": usage.get("completion_tokens"),
+        }
+
+    def chat(self, messages: list[dict], prefer: str = "fast", max_tokens: int = 512, temperature: float = 0.4) -> tuple[str, str]:
+        r = self.chat_ex(messages, prefer, max_tokens, temperature)
+        return r["text"], r["tier"]
 
     def complete(self, prompt: str, max_tokens: int, stop: list[str] | None = None, prefer: str = "fast") -> tuple[str, str]:
-        data, tier = self._run(
+        data, ep, _, _ = self._run(
             prefer, "/v1/completions",
             {"prompt": prompt, "max_tokens": max_tokens, "temperature": 0.2, "stop": stop or ["\n\n"]},
         )
-        return data["choices"][0]["text"], tier
+        return data["choices"][0]["text"], ep.tier
 
 
 router = ModelRouter()
