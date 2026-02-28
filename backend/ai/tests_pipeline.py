@@ -309,10 +309,9 @@ def test_word_budget_scales_with_pages():
 def test_autocomplete_uses_fast_and_caches(stack):
     _, fast_calls, q_calls, _ = stack
     txt = "The quarterly revenue grew because of strong demand in"
-    a = autocomplete.suggest(txt)
-    b = autocomplete.suggest(txt)
+    a, b = autocomplete.suggest(txt), autocomplete.suggest(txt)
     assert a["tier"] == "fast" and a["suggestion"].strip() and b["tier"] == "cache"
-    assert fast_calls["n"] == 1 and q_calls["n"] == 0
+    assert fast_calls["auto"] == 1 and q_calls.total() == 0
     assert autocomplete.suggest("hi")["suggestion"] == ""
 
 
