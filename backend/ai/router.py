@@ -53,7 +53,8 @@ class ModelRouter:
     def __init__(self):
         self.fast = [Endpoint(u, "fast") for u in config.FAST_URLS]
         self.quality = [Endpoint(u, "quality") for u in config.QUALITY_URLS]
-        self._rr = itertools.count()
+        # one round-robin counter per tier: a shared counter made every call hit the same fast endpoint
+        self._rr = {"fast": itertools.count(), "quality": itertools.count()}
         self._quality_slots = threading.BoundedSemaphore(config.MAX_QUALITY_INFLIGHT)
 
     # ---- selection ----
@@ -63,7 +64,7 @@ class ModelRouter:
         for group in (first, second):
             live = [e for e in group if e.healthy()]
             if live:
-                k = next(self._rr) % len(live)  # round-robin across live endpoints
+                k = next(self._rr[live[0].tier]) % len(live)  # round-robin across live endpoints of this tier
                 live = live[k:] + live[:k]
             out.extend(live)
         return out

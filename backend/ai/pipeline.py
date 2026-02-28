@@ -26,15 +26,16 @@ LATEX_RULE = (
 
 SIZE_SYS = (
     "You size and title documents. Reply with ONLY JSON: "
-    '{"title": str, "pages": int, "keywords": [str]}. '
+    '{"title": str, "pages": int, "keywords": [str], "math": bool}. '
     "pages: 1-2 for narrow or simple topics, 3-4 for typical topics, 5-6 for broad or technical topics or "
-    "when a lot of source material or data is supplied. keywords: 4-6 index terms. title: specific and professional."
+    "when a lot of source material or data is supplied. keywords: 4-6 index terms. title: specific and professional. "
+    "math: true only if the topic is mathematical, scientific or algorithmic enough that equations belong in the document."
 )
 OUTLINE_SYS = (
     "You are a technical editor outlining a document. Reply with ONLY JSON: "
     '{"sections": [{"heading": str, "points": [str]}]}. Return exactly the requested number of sections in '
     "the requested order. Each section gets 3-4 specific points that it must cover. Keep standard names for "
-    "Introduction and Conclusion; make other headings specific to the topic."
+    "Introduction and Conclusion; make every other heading distinct and specific to the topic (never 'Overview')."
 )
 WRITE_SYS = (
     "You are an expert author writing one section of a complete, publication-quality document. "
@@ -112,6 +113,10 @@ def ungrounded_numbers(text: str, corpus: str) -> list[str]:
 
 
 # ---------------------------------------------------------------------------------------------
+_MATHY = re.compile(r"\b(math\w*|equation|formula|algorithm|gradient|derivative|integral|probabilit\w*|statistic\w*|"
+                    r"physics|theorem|optimi[sz]ation|regression|neural|quantum|calculus|algebra|signal|entropy)\b", re.I)
+
+
 def size_document(topic, data, urls_ok, style, pages_req, chunks):
     notes = "\n".join(c["text"][:250] for c in top_chunks(topic, chunks, 2))
     user = f"Topic: {topic}\nDocument type: {templates.STYLES[style]['label']}\nUser data: {data[:1200]}\nSource notes:\n{notes}"
@@ -124,7 +129,8 @@ def size_document(topic, data, urls_ok, style, pages_req, chunks):
     pages = pages_req or (templates.clamp_pages(j["pages"]) if "pages" in j
                           else templates.heuristic_pages(topic, data, urls_ok))
     kws = [str(k).strip() for k in (j.get("keywords") or []) if str(k).strip()][:6]
-    return dict(title=str(j.get("title") or topic).strip()[:160], pages=pages, keywords=kws,
+    math = bool(j["math"]) if "math" in j else bool(_MATHY.search(topic))
+    return dict(title=str(j.get("title") or topic).strip()[:160], pages=pages, keywords=kws, math=math,
                 tier=r["tier"], url=r["url"], ms=r["ms"])
 
 
@@ -147,6 +153,18 @@ def make_outline(topic, title, style, roles, budgets, data, chunks):
         if not pts:
             pts = [templates.ROLES[role]["brief"]]
         out.append(dict(role=role, heading=heading, points=pts, target_words=budgets[i]))
+    # Headings must be distinct and specific: small models often answer "Overview" for every body section.
+    seen: set[str] = set()
+    for i, o in enumerate(out, 1):
+        key = o["heading"].strip().lower()
+        if key in seen or key in ("overview", "body", "main body", "section"):
+            first = o["points"][0].strip()
+            generic = first == templates.ROLES[o["role"]]["brief"] or len(first) > 70
+            o["heading"] = f"Part {i}" if generic else " ".join(first.split()[:6]).strip(" .,:;").title()
+            if o["heading"].lower() in seen:             # even the derived title can collide
+                o["heading"] = f"Part {i}"
+            key = o["heading"].lower()
+        seen.add(key)
     return out, dict(tier=r["tier"], url=r["url"], ms=r["ms"])
 
 
@@ -162,12 +180,16 @@ def write_section(ctx: dict, spec: dict, headings: list[str], chunks, fact_lines
         fig_note = "\nFigures that will appear in this section: " + "; ".join(f["caption"] for f in ctx["figures"]) + \
                    " Refer to them by number in the text."
     target = spec["target_words"]
+    math_note = ""
+    if ctx.get("math") and spec["role"] in ("background", "method", "results", "findings", "discussion", "body"):
+        math_note = ("\nThis is a mathematical topic: include 1 or 2 essential equations for this section in LaTeX, each as "
+                     "display math on its own line ($$...$$), and define every symbol in the sentence after it.")
     user = (
         f"Document title: {title}\nTopic: {topic}\nAll sections: {', '.join(headings)}\n"
         f"Write the section: {spec['heading']}\nPurpose: {templates.ROLES[spec['role']]['brief']}\n"
         f"Cover these points in order: " + "; ".join(spec["points"]) + "\n"
         f"Length: about {target} words (no more than {int(target * 1.2)}, at least {int(target * 0.8)}).\n"
-        f"User data:\n{data[:3000] or '(none)'}\nNotes:\n{notes}{facts}{fig_note}"
+        f"User data:\n{data[:3000] or '(none)'}\nNotes:\n{notes}{facts}{fig_note}{math_note}"
     )
     msgs = [{"role": "system", "content": WRITE_SYS}, {"role": "user", "content": user}]
     max_tok = min(1200, int(target * 1.8) + 80)
@@ -195,7 +217,8 @@ def write_abstract(ctx, sections):
     body = "\n\n".join(f"{s['heading']}: {s['text'][:450]}" for s in sections)
     user = (f"Title: {ctx['title']}\nWrite the {label} for this document in ONE paragraph of about "
             f"{templates.ABSTRACT_WORDS} words: state the problem, the approach, the main findings and the "
-            f"significance. No citations, no bullet points, no heading.\n\nDocument content:\n{body}")
+            f"significance. No citations, no bullet points, no heading. Mention only what the content below actually says: "
+            f"no extra datasets, experiments or numbers.\n\nDocument content:\n{body}")
     r = router.chat_ex([{"role": "system", "content": "You write precise, self-contained abstracts. Use only facts present in the content."},
                         {"role": "user", "content": user}], prefer="fast", max_tokens=380, temperature=0.3)
     return dict(text=_clean_text(r["text"]).replace("\n", " "), tier=r["tier"], url=r["url"], ms=r["ms"])
@@ -246,21 +269,23 @@ def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, m
     yield _ev("step", id="sizing", status="done", detail=size)
     pages = size["pages"]
 
+    # ---- figures (computed from the user's own numbers, never invented); they take page space, so plan them first
+    figures, fact_lines = charts.build_figures(data, topic)
+
     # ---- outline
     roles = templates.roles_for(style, pages)
-    budgets = templates.word_budgets(style, pages, roles)
+    budgets = templates.word_budgets(style, pages, roles, len(figures))
     yield _ev("step", id="outline", status="start", label=f"Planning the structure ({len(roles)} sections, about {pages} page(s))")
     outline, omd = make_outline(topic, size["title"], style, roles, budgets, data, chunks)
     yield _ev("step", id="outline", status="done", detail=dict(sections=outline, **omd))
 
-    # ---- figures (computed from the user's own numbers, never invented)
-    figures, fact_lines = charts.build_figures(data, topic)
     yield _ev("step", id="figures", status="done",
               label="Figures", detail=dict(count=len(figures), note=("Built from the numbers you supplied" if figures
                                                                       else "No numeric series in your data, so no chart is needed")))
 
     corpus = "\n".join([topic, data, "\n".join(fact_lines)] + [c["text"] for c in chunks])
-    ctx = dict(topic=topic, title=size["title"], data=data, style=style, source_list=source_list, figures=figures, corpus=corpus)
+    ctx = dict(topic=topic, title=size["title"], data=data, style=style, source_list=source_list, figures=figures,
+               corpus=corpus, math=size.get("math", False))
     headings = [o["heading"] for o in outline]
 
     # ---- sections in parallel; the big model polishes finished sections in the background
@@ -370,6 +395,7 @@ def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, m
               label="References", detail=dict(count=len(references),
                                               note="Only sources that were actually read are listed" if references else "No sources supplied, so no reference list"))
 
+    abstract_unverified = ungrounded_numbers(abstract, corpus)
     numbered = []
     for i, s in enumerate(sections):
         numbered.append({**s, "number": templates.number_label(style, i + 1) if style != "article" else ""})
@@ -380,12 +406,13 @@ def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, m
             tiers[s["tier"]] = tiers.get(s["tier"], 0) + 1
     result = dict(
         title=size["title"], style=style, style_label=templates.STYLES[style]["label"], pages_target=pages,
-        abstract_label=templates.STYLES[style]["abstract_label"], abstract=abstract,
+        abstract_label=templates.STYLES[style]["abstract_label"], abstract=abstract, abstract_unverified=abstract_unverified,
         keywords=size["keywords"] if templates.STYLES[style]["has_keywords"] else [],
         sections=numbered, figures=figures, references=references, sources=source_rows,
         plan_tier=size["tier"], numbering=templates.STYLES[style]["numbering"],
         stats=dict(ms=int((time.time() - t_all) * 1000), words=sum(s["words"] for s in sections) + _words(abstract),
-                   tiers=tiers, failed_sections=failures, unverified_numbers=sum(len(s["unverified"]) for s in sections)),
+                   tiers=tiers, failed_sections=failures,
+                   unverified_numbers=sum(len(s["unverified"]) for s in sections) + len(abstract_unverified)),
     )
     yield _ev("done", result=result)
 

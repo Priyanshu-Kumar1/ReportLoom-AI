@@ -105,9 +105,12 @@ def number_label(style: str, idx: int) -> str:
     return str(idx) if mode == "arabic" else ""
 
 
-def word_budgets(style: str, pages: int, roles: list[str]) -> list[int]:
-    """Split the page budget across sections by role weight (abstract is budgeted separately)."""
-    total = max(200, pages * WORDS_PER_PAGE - ABSTRACT_WORDS - 40)
+FIGURE_WORDS = 150  # a chart with its caption takes about this much page space
+
+
+def word_budgets(style: str, pages: int, roles: list[str], n_figures: int = 0) -> list[int]:
+    """Split the page budget across sections by role weight (the abstract and figures are budgeted separately)."""
+    total = max(200, pages * WORDS_PER_PAGE - ABSTRACT_WORDS - 40 - FIGURE_WORDS * n_figures)
     weights = [ROLES[r]["weight"] or 10 for r in roles]
     s = sum(weights)
     return [max(70, round(total * w / s / 10) * 10) for w in weights]
