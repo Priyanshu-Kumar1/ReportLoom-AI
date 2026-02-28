@@ -155,8 +155,15 @@ def test_bad_json_from_models_falls_back_to_default_outline(monkeypatch):
 def test_balanced_polishes_abstract_and_both_ends(stack):
     _, fast_calls, q_calls, _ = stack
     out = pipeline.generate("Solar power", mode="balanced")
+    assert q_calls["polish"] == 3 and out["abstract"].startswith("polished by gemma")
     tiers = [s["tier"] for s in out["sections"]]
-    assert tiers == ["quality", "fast", "fast", "quality"] and q_calls["n"] == 2
+    assert tiers[0] == "quality" and tiers[-1] == "quality" and set(tiers[1:-1]) == {"fast"}
+
+
+def test_quality_polishes_everything(stack):
+    _, _, q_calls, _ = stack
+    pipeline.generate("Solar power", mode="quality")
+    assert q_calls["polish"] == 6  # abstract + 5 sections
 
 
 def test_falls_back_to_gemma_when_fast_down(stack):
@@ -164,36 +171,141 @@ def test_falls_back_to_gemma_when_fast_down(stack):
     s1.shutdown(), s1.server_close()
     r.fast[0].mark_down()
     out = pipeline.generate("Solar power", mode="fast")
-    assert all(s["tier"] == "quality" for s in out["sections"]) and q_calls["n"] >= 5
+    assert all(s["tier"] == "quality" for s in out["sections"]) and q_calls["write"] == 5
 
 
-def test_parallel_sections_overlap(stack):
-    r, _, _, _ = stack
+def test_sections_run_in_parallel(monkeypatch):
+    url, _, srv = make_server("slow", delay=0.3)
+    monkeypatch.setattr(pipeline, "router", _router([url]))
     t0 = time.time()
-    # make fast tier slow-ish via quality order to measure parallelism: 4 sections x 0.3s
-    r.fast, r.quality = r.quality, []  # gemma (0.3s) acts as the only endpoint
-    pipeline.generate("x", mode="fast")
-    assert time.time() - t0 < 0.3 * 5 * 0.8  # clearly less than fully sequential (1.5s)
-
-
-def test_bad_plan_json_gets_default_outline(monkeypatch):
-    url, _, srv = make_server("f", plan_ok=False)
-    r = ModelRouter()
-    r.fast, r.quality = [Endpoint(url, "fast")], []
-    monkeypatch.setattr(pipeline, "router", r)
-    out = pipeline.generate("Topic", mode="fast")
-    assert [s["heading"] for s in out["sections"]] == ["Overview", "Key points", "Analysis", "Conclusion"]
+    pipeline.generate("x", mode="fast")                 # 9 calls x 0.3s = 2.7s if sequential
+    assert time.time() - t0 < 2.2
     srv.shutdown()
 
 
 def test_no_models_gives_clear_error(monkeypatch):
-    r = ModelRouter()
-    r.fast, r.quality = [], []
-    monkeypatch.setattr(pipeline, "router", r)
+    monkeypatch.setattr(pipeline, "router", _router())
     with pytest.raises(NoModelAvailable):
         pipeline.generate("x", mode="fast")
 
 
+# ---------------------------------------------------------------- live event stream
+def test_event_stream_reports_every_step_in_order(stack):
+    evs = list(pipeline.generate_stream("Solar power", mode="balanced"))
+    kinds = [e["type"] for e in evs]
+    assert kinds[0] == "start" and kinds[-1] == "done"
+    steps = [e["id"] for e in evs if e["type"] == "step" and e["status"] == "done"]
+    assert steps == ["resources", "sizing", "outline", "figures", "sections", "abstract", "polish", "references"]
+    starts = [e for e in evs if e["type"] == "section" and e["status"] == "start"]
+    dones = [e for e in evs if e["type"] == "section" and e["status"] == "done"]
+    assert len(starts) == len(dones) == 5
+    assert all(d["tier"] and d["url"] and d["ms"] >= 0 and d["words"] > 0 for d in dones)
+    assert [e["status"] for e in evs if e["type"] == "polish"].count("done") == 3
+
+
+# ---------------------------------------------------------------- sources & references
+def test_references_list_only_sources_actually_read(monkeypatch, stack):
+    page = {"url": "https://example.org/a", "ok": True, "title": "Solar Report", "ms": 7,
+            "text": "Solar capacity in the country grew quickly as costs fell sharply over the decade. " * 12}
+    bad = {"url": "http://127.0.0.1/x", "ok": False, "error": "blocked or invalid URL", "ms": 1}
+    monkeypatch.setattr(pipeline, "iter_pages", lambda urls: iter([page, bad]))
+    out = pipeline.generate("Solar power", urls=["u1", "u2"], mode="fast")
+    assert [r["url"] for r in out["references"]] == ["https://example.org/a"] and out["references"][0]["n"] == 1
+    assert all("[9]" not in s["text"] for s in out["sections"])             # invented marker stripped
+    assert [s["ok"] for s in out["sources"]].count(False) == 1
+
+
+# ---------------------------------------------------------------- figures (computed, never invented)
+YEARS = "2019: 10\n2020: 14\n2021: 18\n2022: 25\n2023: 30"
+
+
+def test_year_series_gets_a_line_chart_and_linear_forecast():
+    figs, facts = charts.build_figures(YEARS, "x")
+    assert len(figs) == 1 and figs[0]["type"] == "line"
+    fc = figs[0]["forecast"]
+    assert fc["labels"] == ["2024", "2025", "2026"] and fc["values"][0] < fc["values"][1] < fc["values"][2]
+    assert "extrapolation" in figs[0]["caption"] and any("growth rate" in f for f in facts)
+
+
+def test_no_numbers_means_no_chart():
+    assert charts.build_figures("Some prose about solar power with no figures.", "x") == ([], [])
+    assert charts.build_figures("a: 1\nb: 2", "x") == ([], [])  # fewer than 3 points
+
+
+def test_category_data_gets_a_bar_chart_without_forecast():
+    figs, _ = charts.build_figures("Solar: 40%\nWind: 30%\nHydro: 20%\nOther: 10%", "x")
+    assert figs[0]["type"] == "bar" and figs[0]["forecast"] is None and figs[0]["unit"] == "%"
+
+
+def test_csv_with_multiple_columns_gives_multiple_series():
+    figs, _ = charts.build_figures("year,solar,wind\n2020,10,5\n2021,12,7\n2022,15,8\n2023,19,9", "x")
+    assert len(figs) == 2 and {f["series_name"] for f in figs} == {"solar", "wind"}
+
+
+def test_pipeline_attaches_figures_and_facts_to_results(stack):
+    out = pipeline.generate("Solar power", data=YEARS, mode="fast")
+    assert len(out["figures"]) == 1 and out["figures"][0]["forecast"]
+
+
+# ---------------------------------------------------------------- text hygiene & grounding
+def test_echoed_heading_and_abstract_label_are_stripped():
+    assert pipeline._clean_text("Introduction\n\nThe study begins here.", "Introduction") == "The study begins here."
+    assert pipeline._clean_text("Methodology  The method is simple.", "Methodology") == "The method is simple."
+    assert pipeline._clean_text("Abstract: We study X.") == "We study X."
+    assert pipeline._clean_text("Introductions are hard to write.", "Introduction").startswith("Introductions")
+
+
+def test_overlong_sections_are_trimmed_to_budget():
+    paras = "\n\n".join(" ".join(["word"] * 100) for _ in range(6))     # 600 words
+    out = pipeline._trim_to_budget(paras, 300)
+    assert 200 <= len(out.split()) <= 375 and out.count("\n\n") >= 1
+    assert len(pipeline._trim_to_budget("one short para", 300).split()) == 3
+
+
+def test_invented_numbers_are_flagged_but_supplied_ones_are_not():
+    corpus = "Installed capacity: 2018: 24\n2023: 73 GW and growth of 204.2%"
+    text = "Capacity rose from 24 GW to 73 GW (204.2%). Costs fell from 100 to 20 INR by 2030. 1. A list item [1]"
+    flagged = pipeline.ungrounded_numbers(text, corpus)
+    assert "100" in flagged and "20" in flagged and "2030" in flagged
+    assert "24" not in flagged and "73" not in flagged and "204.2" not in flagged and "1" not in flagged
+
+
+def test_sections_report_unverified_numbers(monkeypatch):
+    url, _, srv = make_server("f")
+    monkeypatch.setattr(pipeline, "router", _router([url]))
+    out = pipeline.generate("Topic", mode="fast")
+    # the fake model's text contains no numbers from the user's data, but plain words only -> nothing flagged
+    assert all(s["unverified"] == [] for s in out["sections"]) and out["stats"]["unverified_numbers"] == 0
+    srv.shutdown()
+
+
+def test_section_polish_happens_in_the_background_before_the_sections_step_ends(stack):
+    """Sections are polished by the big model while the pipeline is still in its sections step."""
+    evs = list(pipeline.generate_stream("Solar power", mode="balanced"))
+    idx = lambda pred: [i for i, e in enumerate(evs) if pred(e)]  # noqa: E731
+    sections_done = idx(lambda e: e["type"] == "step" and e["id"] == "sections" and e["status"] == "done")[0]
+    polish_done = idx(lambda e: e["type"] == "polish" and e["status"] == "done")
+    assert len(polish_done) == 3
+    assert sum(i < sections_done for i in polish_done) == 2        # intro + conclusion overlapped with writing
+    assert polish_done[-1] > sections_done                          # the abstract is polished last
+
+
+def test_series_name_comes_from_the_line_above_the_numbers():
+    figs, _ = charts.build_figures("Installed capacity in GW\n2018: 24\n2019: 30\n2020: 36", "x")
+    assert figs[0]["series_name"] == "Installed capacity (GW)"
+
+
+# ---------------------------------------------------------------- templates
+def test_word_budget_scales_with_pages():
+    for style in templates.STYLES:
+        for p in range(1, 7):
+            roles = templates.roles_for(style, p)
+            assert roles[0] == "intro" and roles[-1] == "conclusion"
+            total = sum(templates.word_budgets(style, p, roles))
+            assert abs(total - (p * templates.WORDS_PER_PAGE - 210)) < 120
+
+
+# ---------------------------------------------------------------- autocomplete & web helpers
 def test_autocomplete_uses_fast_and_caches(stack):
     _, fast_calls, q_calls, _ = stack
     txt = "The quarterly revenue grew because of strong demand in"
