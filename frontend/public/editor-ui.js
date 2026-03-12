@@ -185,3 +185,76 @@
   }
   window.updatePageSize = applySize;
 
+  function alignRulers() {
+    const ry = $('#rulerY'), rx = $('#rulerX');
+    if (ry && ry.parentElement !== wrapper) wrapper.appendChild(ry);   // so both rulers scale with the page
+    if (rx && rx.parentElement !== wrapper) wrapper.appendChild(rx);
+    if (ry) { ry.style.left = '-22px'; ry.style.top = page.offsetTop + 'px'; }
+    if (rx) { rx.style.left = page.offsetLeft + 'px'; rx.style.top = '0px'; }
+  }
+
+  // ------------------------------------------------------------------ zoom
+  const STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
+  function setZoom(z, anchor) {
+    const old = zoom;
+    zoom = clamp(Math.round(z * 100) / 100, 0.25, 4);
+    window.editorZoom = zoom;
+    wrapper.style.zoom = String(zoom);
+    if (anchor) {                                    // keep the point under the pointer fixed
+      const k = zoom / old;
+      area.scrollLeft = (area.scrollLeft + anchor.x) * k - anchor.x;
+      area.scrollTop = (area.scrollTop + anchor.y) * k - anchor.y;
+    }
+    const label = $('#zoomLabel');
+    if (label) label.textContent = Math.round(zoom * 100) + '%';
+    area.dispatchEvent(new CustomEvent('ad:zoom', { detail: zoom }));
+  }
+  function fitWidth(auto) {
+    const w = dims()[0];
+    const z = (area.clientWidth - (area.clientWidth < 700 ? 16 : 56)) / w;
+    setZoom(auto ? Math.min(1, z) : Math.min(2, z));
+    if (!auto) userZoomed = true;
+    area.scrollLeft = 0;
+  }
+  const stepZoom = (dir, anchor) => {
+    const next = dir > 0 ? STEPS.find((s) => s > zoom + 0.001) || 4 : [...STEPS].reverse().find((s) => s < zoom - 0.001) || 0.25;
+    userZoomed = true;
+    setZoom(next, anchor);
+  };
+  window.zoomIn = () => stepZoom(1, { x: area.clientWidth / 2, y: area.clientHeight / 2 });
+  window.zoomOut = () => stepZoom(-1, { x: area.clientWidth / 2, y: area.clientHeight / 2 });
+  window.zoomReset = () => { userZoomed = true; setZoom(1); };
+  window.zoomFit = () => fitWidth(false);
+
+  // Ctrl + wheel and trackpad pinch (browsers report pinch as ctrl+wheel). Only over the page area, so the
+  // rest of the site keeps normal browser zoom.
+  area.addEventListener('wheel', (e) => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    e.preventDefault();
+    const r = area.getBoundingClientRect();
+    userZoomed = true;
+    setZoom(zoom * Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0022)), { x: e.clientX - r.left, y: e.clientY - r.top });
+  }, { passive: false });
+  let overArea = false;
+  area.addEventListener('mouseenter', () => (overArea = true));
+  area.addEventListener('mouseleave', () => (overArea = false));
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || !(overArea || area.contains(document.activeElement))) return;
+    if (e.key === '+' || e.key === '=') { e.preventDefault(); window.zoomIn(); }
+    else if (e.key === '-') { e.preventDefault(); window.zoomOut(); }
+    else if (e.key === '0') { e.preventDefault(); window.zoomReset(); }
+  });
+  // touch pinch
+  let pinch = null;
+  const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  area.addEventListener('touchstart', (e) => { if (e.touches.length === 2) pinch = { d: dist(e.touches), z: zoom }; }, { passive: true });
+  area.addEventListener('touchmove', (e) => {
+    if (pinch && e.touches.length === 2) {
+      e.preventDefault();
+      userZoomed = true;
+      const r = area.getBoundingClientRect();
+      setZoom(pinch.z * dist(e.touches) / pinch.d, { x: (e.touches[0].clientX + e.touches[1].clientX) / 2 - r.left, y: (e.touches[0].clientY + e.touches[1].clientY) / 2 - r.top });
+    }
+  }, { passive: false });
+  area.addEventListener('touchend', () => (pinch = null));
+
