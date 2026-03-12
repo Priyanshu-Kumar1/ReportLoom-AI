@@ -413,3 +413,75 @@
     if (mk) { mk.replaceWith(document.createTextNode(mk.textContent)); }
   });
 
+  function openEquationPanel(existing) {
+    const cp = $('#configPanel'), pc = $('#panelContent');
+    if (!cp || !pc) return;
+    const isDisplay = existing ? existing.classList.contains('eq-block') : true;
+    pc.innerHTML = `
+      <h3>Equation (LaTeX)</h3>
+      <textarea id="eqInput" rows="3" spellcheck="false" placeholder="e.g. E = mc^2   or   \\frac{a}{b}"></textarea>
+      <div class="chips" id="eqChips"></div>
+      <div id="eqPreview" class="eq-preview">Preview</div>
+      <label class="row"><input type="radio" name="eqMode" value="display" ${isDisplay ? 'checked' : ''}> Display (own line)</label>
+      <label class="row"><input type="radio" name="eqMode" value="inline" ${isDisplay ? '' : 'checked'}> Inline (in a sentence)</label>
+      <label class="row"><input type="checkbox" id="eqNum" ${!existing || existing.dataset.numbered === '1' ? 'checked' : ''}> Number it, (1), (2)…</label>
+      <button id="eqGo">${existing ? 'Update equation' : 'Insert equation'}</button>`;
+    cp.style.display = 'block';
+    const input = $('#eqInput', pc), prev = $('#eqPreview', pc);
+    input.value = existing ? existing.dataset.latex : '';
+    const chips = [['a/b', '\\frac{a}{b}'], ['√', '\\sqrt{x}'], ['x²', 'x^{2}'], ['xᵢ', 'x_{i}'], ['Σ', '\\sum_{i=1}^{n} x_i'], ['∫', '\\int_{a}^{b} f(x)\\,dx'],
+      ['lim', '\\lim_{x \\to \\infty}'], ['α β', '\\alpha \\beta'], ['matrix', '\\begin{bmatrix} a & b \\\\ c & d \\end{bmatrix}']];
+    $('#eqChips', pc).innerHTML = chips.map(([l, t]) => `<button type="button" data-t="${esc(t)}">${esc(l)}</button>`).join('');
+    $('#eqChips', pc).onclick = (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      const s = input.selectionStart;
+      input.setRangeText(b.dataset.t, s, input.selectionEnd, 'end');
+      input.focus();
+      draw();
+    };
+    const draw = () => {
+      ensureKatex().then(() => {
+        try { window.katex.render(input.value || '\\;', prev, { displayMode: true, throwOnError: true }); prev.classList.remove('eq-error'); }
+        catch (e) { prev.textContent = 'Invalid LaTeX: ' + String(e.message).replace(/^KaTeX parse error: /, ''); prev.classList.add('eq-error'); }
+      }).catch(() => (prev.textContent = 'Preview needs an internet connection (KaTeX)'));
+    };
+    input.oninput = draw;
+    draw();
+    input.focus();
+    $('#eqGo', pc).onclick = () => {
+      const latex = input.value.trim();
+      if (!latex) { input.focus(); return; }
+      const display = $('input[name="eqMode"]:checked', pc).value === 'display';
+      const numbered = $('#eqNum', pc).checked;
+      const el = mathEl(latex, display, numbered);
+      if (existing) {
+        if (existing.classList.contains('eq-block') === display) { existing.dataset.latex = latex; existing.dataset.numbered = numbered ? '1' : '0'; renderMath(existing); }
+        else existing.replaceWith(el);
+      } else insertEquation(el, display);
+      cp.style.display = 'none';
+      paginate();
+    };
+  }
+  function insertEquation(el, display) {
+    restoreSel();
+    const s = getSelection();
+    const flowNode = s && s.rangeCount ? (s.anchorNode.nodeType === 3 ? s.anchorNode.parentNode : s.anchorNode).closest?.('.flow') : null;
+    if (flowNode && !display) {
+      const r = s.getRangeAt(0);
+      r.deleteContents();
+      r.insertNode(el);
+      el.after(document.createTextNode('\u200b'));
+    } else if (flowNode) {
+      const b = blockAtCaret();
+      b ? b.after(el) : flowNode.appendChild(el);
+    } else {
+      const fl = sheets().map(flowOf);
+      fl[fl.length - 1].appendChild(el);
+    }
+  }
+  wrapper.addEventListener('dblclick', (e) => {      // double-click an equation to edit its LaTeX
+    const eq = e.target.closest && e.target.closest('.eq, .eq-block');
+    if (eq) openEquationPanel(eq);
+  });
+
