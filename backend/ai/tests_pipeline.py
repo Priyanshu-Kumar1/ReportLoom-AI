@@ -17,8 +17,10 @@ from ai.router import Endpoint, ModelRouter, NoModelAvailable  # noqa: E402
 LOREM = ("analysis of the topic shows consistent evidence across several independent aspects and contexts " * 4).split()
 
 
-def make_server(name: str, delay: float = 0.0, json_ok: bool = True, words: int = 300, short_first: bool = False, pages: int = 3):
+def make_server(name: str, delay: float = 0.0, json_ok: bool = True, words: int = 300, short_first: bool = False, pages: int = 3,
+                math: bool = False, abstract: str | None = None, heading: str | None = None, points: list | None = None):
     calls = collections.Counter()
+    calls.prompts = []
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -41,18 +43,19 @@ def make_server(name: str, delay: float = 0.0, json_ok: bool = True, words: int 
             sysmsg = body["messages"][0]["content"]
             user = body["messages"][-1]["content"]
             if "size and title" in sysmsg:
-                kind, txt = "size", (json.dumps({"title": "A Study of X", "pages": pages, "keywords": ["x", "y", "z"]}) if json_ok else "no json")
+                kind, txt = "size", (json.dumps({"title": "A Study of X", "pages": pages, "keywords": ["x", "y", "z"], "math": math}) if json_ok else "no json")
             elif "outlining" in sysmsg:
                 kind = "outline"
                 n = int(user.split("Number of sections:")[1].split()[0])
-                txt = json.dumps({"sections": [{"heading": f"Topic Heading {i}", "points": ["p1", "p2", "p3"]} for i in range(n)]}) if json_ok else "no json"
+                txt = json.dumps({"sections": [{"heading": heading or f"Topic Heading {i}", "points": points or ["p1", "p2", "p3"]} for i in range(n)]}) if json_ok else "no json"
             elif "expert author" in sysmsg:
                 kind = "write"
+                calls.prompts.append(user)
                 first = not any("too short" in m["content"] for m in body["messages"])
                 n = 20 if (short_first and first) else words
                 txt = " ".join(LOREM[i % len(LOREM)] for i in range(n)) + " [9]"  # [9] is an invented citation
             elif "abstracts" in sysmsg:
-                kind, txt = "abstract", f"abstract text from {name}"
+                kind, txt = "abstract", abstract or f"abstract text from {name}"
             elif "meticulous editor" in sysmsg:
                 kind, txt = "polish", f"polished by {name} " + user[:40]
             elif "autocomplete engine" in sysmsg:
@@ -295,6 +298,24 @@ def test_series_name_comes_from_the_line_above_the_numbers():
     assert figs[0]["series_name"] == "Installed capacity (GW)"
 
 
+def test_calls_are_spread_across_all_fast_endpoints(monkeypatch):
+    """Regression: a counter shared between tiers made every call hit the first fast endpoint."""
+    u1, c1, s1 = make_server("a")
+    u2, c2, s2 = make_server("b")
+    r = _router([u1, u2], [])
+    for _ in range(8):
+        r.chat_ex([{"role": "system", "content": "autocomplete engine"}, {"role": "user", "content": "x"}])
+    assert c1["auto"] >= 3 and c2["auto"] >= 3 and c1["auto"] + c2["auto"] == 8
+    s1.shutdown(), s2.shutdown()
+
+
+def test_figures_reduce_the_text_budget_so_the_page_count_holds():
+    roles = templates.roles_for("ieee", 3)
+    plain = sum(templates.word_budgets("ieee", 3, roles))
+    with_fig = sum(templates.word_budgets("ieee", 3, roles, n_figures=1))
+    assert plain - with_fig >= templates.FIGURE_WORDS - 40
+
+
 # ---------------------------------------------------------------- templates
 def test_word_budget_scales_with_pages():
     for style in templates.STYLES:
@@ -324,3 +345,51 @@ def test_ssrf_blocked():
     assert not web._safe_url("http://127.0.0.1:8000/")
     assert not web._safe_url("http://192.168.1.1/")
     assert not web._safe_url("file:///etc/passwd")
+
+
+# ---------------------------------------------------------------- equations and abstract grounding
+def test_math_topics_require_equations_only_in_the_right_sections(monkeypatch):
+    url, calls, srv = make_server("f", math=True)
+    monkeypatch.setattr(pipeline, "router", _router([url]))
+    pipeline.generate("Gradient descent", mode="fast")
+    with_math = [p for p in calls.prompts if "LaTeX" in p]
+    assert len(with_math) == 3                       # background, method, results of the 5 sections
+    assert not any("LaTeX" in p for p in calls.prompts if "Write the section: Introduction" in p or "Write the section: Conclusion" in p)
+    srv.shutdown()
+
+
+def test_non_math_topics_do_not_ask_for_equations(monkeypatch):
+    url, calls, srv = make_server("f", math=False)
+    monkeypatch.setattr(pipeline, "router", _router([url]))
+    pipeline.generate("A history of tea", mode="fast")
+    assert not any("LaTeX" in p for p in calls.prompts)
+    srv.shutdown()
+
+
+def test_math_is_guessed_from_the_topic_when_the_model_gives_bad_json(monkeypatch):
+    url, calls, srv = make_server("f", json_ok=False)
+    monkeypatch.setattr(pipeline, "router", _router([url]))
+    pipeline.generate("Gradient descent and neural network optimisation", mode="fast")
+    assert any("LaTeX" in p for p in calls.prompts)
+    srv.shutdown()
+
+
+def test_abstract_numbers_are_checked_against_the_supplied_material(monkeypatch):
+    url, _, srv = make_server("f", abstract="We reach 98.5% accuracy on 2019 to 2023 data.")
+    monkeypatch.setattr(pipeline, "router", _router([url]))
+    out = pipeline.generate("Solar power", data=YEARS, mode="fast")
+    assert "98.5" in out["abstract_unverified"]                       # invented
+    assert "2019" not in out["abstract_unverified"] and "2023" not in out["abstract_unverified"]   # from the user's data
+    assert out["stats"]["unverified_numbers"] >= 1
+    srv.shutdown()
+
+
+def test_repeated_or_generic_headings_are_made_distinct(monkeypatch):
+    url, _, srv = make_server("f", heading="Overview", points=["Atmospheric scattering of sunlight", "x", "y"])
+    monkeypatch.setattr(pipeline, "router", _router([url]))
+    out = pipeline.generate("Why the sky is blue", mode="fast", style="article", pages=3)
+    heads = [s["heading"] for s in out["sections"]]
+    assert heads[0] == "Introduction" and heads[-1] == "Conclusion"
+    assert len(set(h.lower() for h in heads)) == len(heads) and "Overview" not in heads
+    assert all(h for h in heads)
+    srv.shutdown()
