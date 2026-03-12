@@ -258,3 +258,158 @@
   }, { passive: false });
   area.addEventListener('touchend', () => (pinch = null));
 
+  function fitHeight() {                              // the editor fills what is left of the window
+    const c = $('#container');
+    if (!c) return;
+    c.style.height = Math.max(320, window.innerHeight - c.getBoundingClientRect().top - 8) + 'px';
+  }
+  let rz = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(rz);
+    rz = setTimeout(() => { fitHeight(); if (!userZoomed) fitWidth(true); }, 120);
+  });
+
+  // ------------------------------------------------------------------ fonts and formatting
+  const SYSTEM_FONTS = new Set(['Arial', 'Verdana', 'Tahoma', 'Trebuchet MS', 'Georgia', 'Times New Roman', 'Courier New', 'Impact', 'Segoe UI', 'Lucida Console']);
+  const loadedFonts = new Set();
+  function loadFont(f) {                              // one stylesheet per font, so several fonts can coexist
+    if (!f || SYSTEM_FONTS.has(f) || loadedFonts.has(f)) return;
+    loadedFonts.add(f);
+    const l = document.createElement('link');
+    l.rel = 'stylesheet';
+    l.href = 'https://fonts.googleapis.com/css2?family=' + encodeURIComponent(f).replace(/%20/g, '+') + '&display=swap';
+    document.head.appendChild(l);
+  }
+  const blockAtCaret = () => {
+    const s = getSelection();
+    let n = s && s.rangeCount ? s.anchorNode : null;
+    n = n && n.nodeType === 3 ? n.parentNode : n;
+    const flow = n && n.closest ? n.closest('.flow') : null;
+    if (!flow) return null;
+    while (n && n.parentNode !== flow) n = n.parentNode;
+    return n;
+  };
+  const selectionIsRange = () => { const s = getSelection(); return !!(s && s.rangeCount && !s.isCollapsed && inDoc(s.anchorNode)); };
+  window.applyFontFamily = (font) => {
+    loadFont(font);
+    prepareEdit();
+    if (selectionIsRange()) document.execCommand('fontName', false, font);
+    else { const b = blockAtCaret(); if (b) b.style.fontFamily = `'${font}', serif`; else { layout.bodyFont = font; applySize(); } }
+    schedule();
+  };
+  window.applyFontSizePx = (px) => {
+    prepareEdit();
+    if (selectionIsRange()) {
+      document.execCommand('styleWithCSS', false, false);
+      document.execCommand('fontSize', false, '7');
+      $$('font[size="7"]', wrapper).forEach((f) => {
+        const span = document.createElement('span');
+        span.style.fontSize = px;
+        if (f.getAttribute('face')) span.style.fontFamily = `'${f.getAttribute('face')}', serif`;   // keep the font chosen earlier
+        if (f.getAttribute('color')) span.style.color = f.getAttribute('color');
+        span.innerHTML = f.innerHTML;
+        f.replaceWith(span);
+      });
+    } else { const b = blockAtCaret(); if (b) b.style.fontSize = px; }
+    schedule();
+  };
+  window.execCmd = (cmd) => { prepareEdit(); document.execCommand(cmd, false, null); schedule(); };
+  window.execCmdArg = (cmd, val) => { prepareEdit(); document.execCommand(cmd, false, val); schedule(); };
+  window.setLineSpacing = (v) => {
+    prepareEdit();
+    const b = blockAtCaret();
+    (selectionIsRange() ? $$('.flow > *', wrapper).filter((n) => getSelection().containsNode(n, true)) : b ? [b] : []).forEach((n) => (n.style.lineHeight = v));
+    schedule();
+  };
+  window.clearFormatting = () => { prepareEdit(); document.execCommand('removeFormat'); const b = blockAtCaret(); if (b) { b.style.fontFamily = b.style.fontSize = b.style.lineHeight = ''; } schedule(); };
+
+  // ribbon tabs: show which one is active
+  const _openMenu = window.openMenu;
+  window.openMenu = (tab) => {
+    if (typeof _openMenu === 'function') _openMenu(tab);
+    $$('.menu-tab').forEach((t) => t.classList.toggle('active', t.textContent.trim().toLowerCase() === tab));
+    fitHeight();
+  };
+
+  // ------------------------------------------------------------------ LaTeX equations (KaTeX)
+  let katexP = null;
+  function ensureKatex() {
+    if (window.katex) return Promise.resolve();
+    if (katexP) return katexP;
+    katexP = new Promise((res, rej) => {
+      const l = document.createElement('link');
+      l.rel = 'stylesheet';
+      l.href = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css';
+      document.head.appendChild(l);
+      const s = document.createElement('script');
+      s.src = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js';
+      s.onload = res;
+      s.onerror = () => { katexP = null; rej(new Error('KaTeX failed to load')); };
+      document.head.appendChild(s);
+    });
+    return katexP;
+  }
+  function renderMath(el) {
+    const target = $('.eq-math', el) || el;
+    const display = el.classList.contains('eq-block');
+    target.textContent = display ? el.dataset.latex : '$' + el.dataset.latex + '$';   // shown until KaTeX is ready
+    ensureKatex().then(() => {
+      try { window.katex.render(el.dataset.latex, target, { displayMode: display, throwOnError: true }); el.classList.remove('eq-error'); }
+      catch (e) { target.textContent = el.dataset.latex; el.classList.add('eq-error'); el.title = String(e.message || e); }
+    }).catch(() => { /* offline: the raw LaTeX stays visible */ });
+  }
+  function mathEl(latex, display, numbered) {
+    latex = String(latex).replace(/\\(?:tag|label)\*?\{[^}]*\}/g, '').trim();   // numbering is automatic: no double (1)(1)
+    const el = document.createElement(display ? 'div' : 'span');
+    el.className = display ? 'eq-block' : 'eq';
+    el.contentEditable = 'false';
+    el.dataset.latex = latex;
+    if (display) {
+      el.dataset.numbered = numbered ? '1' : '0';
+      el.innerHTML = '<span class="eq-math"></span><span class="eq-num"></span>';
+    }
+    renderMath(el);
+    return el;
+  }
+  function renumberEquations() {
+    let n = 0;
+    $$('.eq-block', wrapper).forEach((b) => { const num = $('.eq-num', b); if (num) num.textContent = b.dataset.numbered === '1' ? `(${++n})` : ''; });
+  }
+  // Text with $inline$ math and optional highlighted unverified numbers -> DocumentFragment
+  AD.makeInline = (text, flag = []) => {
+    const frag = document.createDocumentFragment();
+    const re = /\$([^$\n]{1,200}?)\$/g;
+    // $0.01$ and $x_i$ are math; "$5 and $10" is money (its inner text has spaces at the edges)
+    const mathLike = (s) => s === s.trim() && (/[\\^_{}=+*/<>]|[A-Za-z]/.test(s) || /^\d[\d.,]*\d$|^\d$/.test(s));
+    const flagRe = flag.length ? new RegExp('(?<![\\w.])(' + flag.map((f) => f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')(?![\\w])', 'g') : null;
+    const addText = (t) => {
+      if (!flagRe) { frag.append(t); return; }
+      let last = 0, m;
+      flagRe.lastIndex = 0;
+      while ((m = flagRe.exec(t))) {
+        frag.append(t.slice(last, m.index));
+        const mk = document.createElement('mark');
+        mk.className = 'unverified';
+        mk.title = 'Not found in your data or sources. Please verify. (click to dismiss)';
+        mk.textContent = m[0];
+        frag.append(mk);
+        last = m.index + m[0].length;
+      }
+      frag.append(t.slice(last));
+    };
+    let last = 0, m;
+    while ((m = re.exec(text))) {
+      if (!mathLike(m[1])) continue;
+      addText(text.slice(last, m.index));
+      frag.append(mathEl(m[1], false, false));
+      last = m.index + m[0].length;
+    }
+    addText(text.slice(last));
+    return frag;
+  };
+  AD.mathEl = mathEl;
+  wrapper.addEventListener('click', (e) => {          // click a highlighted number to dismiss the warning
+    const mk = e.target.closest && e.target.closest('mark.unverified');
+    if (mk) { mk.replaceWith(document.createTextNode(mk.textContent)); }
+  });
+
