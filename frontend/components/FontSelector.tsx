@@ -27,7 +27,17 @@ export default function FontSelector({ onFontChange, style, className }: Props) 
       { family: "Lucida Console" }
     ];
 
+    const webFonts: Font[] = [
+      "Roboto", "Open Sans", "Lato", "Montserrat", "Poppins", "Inter", "Merriweather", "Playfair Display",
+      "Source Serif 4", "Lora", "Fira Code", "Roboto Mono", "Caveat",
+    ].map((family) => ({ family }));
+
     const fetchFonts = async () => {
+      // Without an API key the Google list cannot be fetched: use the built-in lists instead of failing
+      if (!process.env.NEXT_PUBLIC_GOOGLE_FONTS_API_KEY) {
+        setFonts([...systemFonts, ...webFonts]);
+        return;
+      }
       try {
         const res = await fetch(
           `https://www.googleapis.com/webfonts/v1/webfonts?key=${process.env.NEXT_PUBLIC_GOOGLE_FONTS_API_KEY}`
@@ -47,32 +57,20 @@ export default function FontSelector({ onFontChange, style, className }: Props) 
     fetchFonts();
   }, []);
 
+  // The editor loads each font it needs (one stylesheet per font) so several fonts can be used in one document
   const handleFontChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const font = e.target.value;
-
-    const linkId = "google-font-link";
-    let link = document.getElementById(linkId) as HTMLLinkElement | null;
-    if (!link) {
-      link = document.createElement("link");
-      link.id = linkId;
-      link.rel = "stylesheet";
-      document.head.appendChild(link);
-    }
-    link.href = `https://fonts.googleapis.com/css2?family=${font.replace(
-      /\s+/g,
-      "+"
-    )}&display=swap`;
-
-    onFontChange?.(font);
+    onFontChange?.(e.target.value);
   };
 
   return (
     <select
       className={className}
       name="font-selector"
+      id="fontSelector"
+      title="Font (applies to the selected text)"
       onChange={handleFontChange}
       style={style}
-      value="Times New Roman"
+      defaultValue="Times New Roman"
     >
       {fonts.map((font) => (
         <option key={font.family} value={font.family}>
