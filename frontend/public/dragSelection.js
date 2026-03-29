@@ -5,7 +5,8 @@ const selectionBox = document.getElementById('selectionBox');
 
 document.getElementById('editor-area').addEventListener('mousedown', (e) => {
   
-  if (e.button !== 0 || e.target.closest('.element')) return;
+  // clicks inside the text flow are for text selection, not for the marquee box
+  if (e.button !== 0 || e.target.closest('.element') || e.target.closest('.flow')) return;
 
   isSelecting = true;
   selectStartX = e.pageX;
