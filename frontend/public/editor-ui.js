@@ -485,3 +485,240 @@
     if (eq) openEquationPanel(eq);
   });
 
+  // ------------------------------------------------------------------ side + config panels
+  const side = $('#sidePanel');
+  let sideType = null;
+  function closeSide() { sideType = null; if (side) { side.classList.remove('open'); side.innerHTML = ''; } $$('.sidebar-toggle').forEach((b) => b.classList.remove('active')); }
+  function toggleSide(type) {
+    if (!side) return;
+    if (sideType === type) { closeSide(); return; }
+    sideType = type;
+    side.classList.add('open');
+    $$('.sidebar-toggle').forEach((b) => b.classList.toggle('active', b.dataset.panel === type));
+    renderSide();
+  }
+  window.closeConfigPanel = () => { const c = $('#configPanel'); if (c) c.style.display = 'none'; };
+  window.closeSidePanel = closeSide;
+
+  function docStats() {
+    const text = $$('.flow', wrapper).map((f) => f.innerText).join(' ');
+    return {
+      words: (text.match(/\S+/g) || []).length, chars: text.length, pages: sheets().length,
+      figures: $$('figure.doc-fig', wrapper).length, equations: $$('.eq, .eq-block', wrapper).length,
+      unverified: $$('mark.unverified', wrapper).length,
+    };
+  }
+  function renderSide() {
+    if (!side || !sideType) return;
+    const head = (t) => `<div class="side-head"><b>${t}</b><button class="x" data-close>×</button></div>`;
+    if (sideType === 'navigation') {
+      const items = $$('.flow h1, .flow h2, .flow h3', wrapper).map((h) => ({ h, page: sheets().indexOf(h.closest('.sheet') || page) + 1 }));
+      const els = $$('#page .element[id^="heading-"]').map((h) => ({ h, page: 1 }));
+      side.innerHTML = head('Navigation') + '<div class="side-body">' +
+        (items.length + els.length ? '<ul class="nav-list">' + [...items, ...els].map(({ h, page: p }, i) =>
+          `<li class="lvl-${h.tagName === 'H1' ? 1 : h.tagName === 'H3' ? 3 : 2}"><button data-i="${i}">${esc((h.innerText || '').trim().slice(0, 60) || 'Untitled')}<small>p.${p}</small></button></li>`).join('') + '</ul>'
+          : '<p class="muted">No headings yet. Headings (H1/H2) will appear here, click one to jump to it.</p>') +
+        '<h4>Pages</h4><div class="page-grid">' + sheets().map((s, i) => `<button data-page="${i}">${i + 1}</button>`).join('') + '</div></div>';
+      const all = [...items, ...els];
+      side.onclick = (e) => {
+        if (e.target.closest('[data-close]')) return closeSide();
+        const b = e.target.closest('button[data-i]');
+        if (b) { all[+b.dataset.i].h.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+        const pg = e.target.closest('button[data-page]');
+        if (pg) sheets()[+pg.dataset.page].scrollIntoView({ behavior: 'smooth', block: 'start' });
+      };
+    } else if (sideType === 'page_layout') {
+      const fonts = ['Times New Roman', 'Arial', 'Georgia', 'Verdana', 'Tahoma', 'Courier New', 'Roboto', 'Open Sans', 'Lato', 'Merriweather', 'Lora', 'Source Serif 4', 'Playfair Display'];
+      const fopt = (cur) => fonts.map((f) => `<option ${f === cur ? 'selected' : ''}>${f}</option>`).join('');
+      side.innerHTML = head('Page layout') + `<div class="side-body">
+        <label>Paper size</label>
+        <select id="plSize">${Object.entries(SIZES).map(([k, [w, h]]) => `<option value="${k}" ${k === layout.size ? 'selected' : ''}>${k} (${Math.round(w / 3.78)}×${Math.round(h / 3.78)} mm)</option>`).join('')}</select>
+        <label>Orientation</label>
+        <div class="seg"><button data-o="p" class="${layout.landscape ? '' : 'on'}">Portrait</button><button data-o="l" class="${layout.landscape ? 'on' : ''}">Landscape</button></div>
+        <label>Margins</label>
+        <select id="plMargin">${[[36, 'Narrow (10 mm)'], [72, 'Normal (19 mm)'], [96, 'Wide (25 mm)']].map(([v, t]) => `<option value="${v}" ${v === layout.margin ? 'selected' : ''}>${t}</option>`).join('')}</select>
+        <label>Body font</label><select id="plBody">${fopt(layout.bodyFont)}</select>
+        <label>Heading font</label><select id="plHead">${fopt(layout.headingFont)}</select>
+        <label>Line spacing</label>
+        <select id="plLh">${[1, 1.15, 1.5, 2].map((v) => `<option ${v === layout.lineHeight ? 'selected' : ''}>${v}</option>`).join('')}</select>
+        <label class="row"><input type="checkbox" id="plGrid" ${page.classList.contains('grid') ? 'checked' : ''}> Show grid lines</label>
+        <p class="muted">${sheets().length} page(s) · ${layout.size} ${layout.landscape ? 'landscape' : 'portrait'}</p></div>`;
+      side.onclick = (e) => {
+        if (e.target.closest('[data-close]')) return closeSide();
+        const o = e.target.closest('button[data-o]');
+        if (o) { layout.landscape = o.dataset.o === 'l'; applySize(); }
+      };
+      side.onchange = (e) => {
+        const id = e.target.id;
+        if (id === 'plSize') { layout.size = e.target.value; applySize(); }
+        else if (id === 'plMargin') { layout.margin = +e.target.value; applySize(); }
+        else if (id === 'plBody') { layout.bodyFont = e.target.value; loadFont(layout.bodyFont); applySize(); }
+        else if (id === 'plHead') { layout.headingFont = e.target.value; loadFont(layout.headingFont); applySize(); }
+        else if (id === 'plLh') { layout.lineHeight = +e.target.value; applySize(); }
+        else if (id === 'plGrid') page.classList.toggle('grid', e.target.checked);
+      };
+    } else if (sideType === 'properties') {
+      const el = $('#page .element.selected');
+      const st = docStats();
+      let html = head('Properties') + '<div class="side-body">';
+      if (el) {
+        html += `<p><b>${esc(el.id || 'element')}</b></p>
+          ${['left', 'top', 'width', 'height'].map((k) => `<label>${{ left: 'X', top: 'Y', width: 'Width', height: 'Height' }[k]} (px)</label><input type="number" data-k="${k}" value="${{ left: el.offsetLeft, top: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight }[k]}">`).join('')}
+          <div class="seg"><button data-act="front">Bring to front</button><button data-act="back">Send to back</button></div>
+          <div class="seg"><button data-act="dup">Duplicate</button><button data-act="del" class="danger">Delete</button></div><hr>`;
+      } else html += '<p class="muted">Select an object on the page to edit its position and size.</p><hr>';
+      html += `<h4>Document</h4><table class="stats"><tr><td>Pages</td><td>${st.pages}</td></tr><tr><td>Words</td><td>${st.words}</td></tr>
+        <tr><td>Characters</td><td>${st.chars}</td></tr><tr><td>Figures</td><td>${st.figures}</td></tr><tr><td>Equations</td><td>${st.equations}</td></tr>
+        <tr><td>Numbers to verify</td><td>${st.unverified}</td></tr></table>`;
+      if (st.unverified) html += '<button data-act="clearmarks">Dismiss all verify highlights</button>';
+      side.innerHTML = html + '</div>';
+      side.onclick = (e) => {
+        if (e.target.closest('[data-close]')) return closeSide();
+        const a = e.target.closest('button[data-act]');
+        if (!a) return;
+        const act = a.dataset.act;
+        if (act === 'front') { window._activeElement = el; window.bringToFront(); }
+        else if (act === 'back') { window._activeElement = el; window.sendToBack(); }
+        else if (act === 'del') deleteElement(el);
+        else if (act === 'dup') duplicateElement(el);
+        else if (act === 'clearmarks') $$('mark.unverified', wrapper).forEach((m) => m.replaceWith(document.createTextNode(m.textContent)));
+        renderSide();
+      };
+      side.onchange = (e) => {
+        const k = e.target.dataset.k;
+        if (k && el) { el.style[k] = Math.max(0, +e.target.value) + 'px'; }
+      };
+    }
+  }
+  function refreshPanels() { if (sideType === 'navigation' || sideType === 'properties') renderSide(); }
+  document.addEventListener('click', () => { if (sideType === 'properties') setTimeout(renderSide, 0); });
+
+  const _toggle = window.togglePanel;
+  window.togglePanel = (type) => {
+    if (type === 'navigation' || type === 'page_layout' || type === 'properties') { window.closeConfigPanel(); return toggleSide(type); }
+    if (type === 'equation') return openEquationPanel();
+    if (typeof _toggle === 'function') _toggle(type);
+    const cp = $('#configPanel');
+    if (cp) cp.style.display = 'block';
+    const ct = $('#chartType');                       // free-text chart type -> a real choice
+    if (ct) {
+      const s = document.createElement('select');
+      s.id = 'chartType';
+      s.innerHTML = '<option value="bar">Bar</option><option value="line">Line</option><option value="pie">Pie</option><option value="doughnut">Doughnut</option>';
+      ct.replaceWith(s);
+    }
+  };
+  const upload = $('#imageUpload');
+  if (upload) upload.addEventListener('change', () => { if (upload.files[0] && typeof window.insertImage === 'function') { window.insertImage(); upload.value = ''; } });
+
+  window.addPageBreak = () => {
+    const pb = document.createElement('div');
+    pb.className = 'page-break';
+    pb.contentEditable = 'false';
+    insertBlock(pb);
+    paginate();
+  };
+  function insertBlock(node) {
+    restoreSel();
+    const b = blockAtCaret();
+    if (b) b.after(node);
+    else { const fl = sheets().map(flowOf); fl[fl.length - 1].appendChild(node); }
+  }
+
+  // ------------------------------------------------------------------ element helpers (images, tables, charts, text boxes)
+  function deleteElement(el) {
+    if (!el) return;
+    if (typeof removeFromOutline === 'function') removeFromOutline(el.id);
+    el.remove();
+  }
+  function duplicateElement(el) {
+    if (!el) return;
+    if (el.id.startsWith('textbox') && typeof window.addTextbox === 'function') {
+      window.addTextbox();
+      const n = $$('#page .element[id^="textbox"]').pop(), p = $('p', el), np = $('p', n);
+      if (np && p) np.innerText = p.innerText;
+      n.style.left = el.offsetLeft + 24 + 'px';
+      n.style.top = el.offsetTop + 24 + 'px';
+      return;
+    }
+    const c = el.cloneNode(true);
+    $$('.resize-handle, .toolbar-button', c).forEach((x) => x.remove());
+    c.id = el.id + '-copy-' + Date.now().toString(36);
+    c.classList.remove('selected');
+    c.style.left = el.offsetLeft + 24 + 'px';
+    c.style.top = el.offsetTop + 24 + 'px';
+    page.appendChild(c);
+    window.makeDraggable(c);
+  }
+  // floating toolbar (bring to front / send back / more) for page objects
+  function bindToolbar(el) {
+    const tb = $('#floatingToolbar');
+    if (!tb || el._tb) return;
+    el._tb = true;
+    const show = () => {
+      const er = el.getBoundingClientRect(), ar = area.getBoundingClientRect();
+      tb.style.left = er.left - ar.left + area.scrollLeft + 'px';
+      tb.style.top = Math.max(0, er.top - ar.top + area.scrollTop - 38) + 'px';
+      tb.style.display = 'flex';
+      window._activeElement = el;
+    };
+    el.addEventListener('mouseenter', show);
+    el.addEventListener('mouseleave', () => setTimeout(() => { if (!tb.matches(':hover') && !$('.more-menu')) tb.style.display = 'none'; }, 250));
+  }
+  const _md = window.makeDraggable;
+  window.makeDraggable = (el) => {
+    if (typeof _md === 'function') _md(el);
+    if (typeof window.addResizeHandles === 'function' && !$('.resize-handle', el)) window.addResizeHandles(el);   // images, tables and charts could not be resized
+    bindToolbar(el);
+    el.addEventListener('click', (e) => { e.stopPropagation(); $$('.element.selected').forEach((x) => x.classList.remove('selected')); el.classList.add('selected'); });
+  };
+  const tbEl = $('#floatingToolbar');
+  if (tbEl) { tbEl.addEventListener('mouseleave', () => { if (!$('.more-menu')) tbEl.style.display = 'none'; }); }
+  window.showMore = () => {
+    const el = window._activeElement, tb = $('#floatingToolbar');
+    if (!el || !tb) return;
+    $$('.more-menu').forEach((m) => m.remove());
+    const m = document.createElement('div');
+    m.className = 'more-menu';
+    m.innerHTML = '<button data-a="dup">Duplicate</button><button data-a="del" class="danger">Delete</button>';
+    tb.appendChild(m);
+    m.onclick = (e) => {
+      const a = e.target.closest('button')?.dataset.a;
+      if (a === 'dup') duplicateElement(el);
+      if (a === 'del') { deleteElement(el); tb.style.display = 'none'; }
+      m.remove();
+    };
+    setTimeout(() => document.addEventListener('mousedown', function f(ev) { if (!m.contains(ev.target)) { m.remove(); document.removeEventListener('mousedown', f); } }), 0);
+  };
+  window.updateOutlineSidebar = () => refreshPanels();  // the old version replaced the whole sidebar and removed its buttons
+
+  // ------------------------------------------------------------------ public API for the generator
+  AD.insertBlocks = (nodes, opts = {}) => {
+    const fl = sheets().map(flowOf);
+    const last = fl[fl.length - 1];
+    const hasContent = fl.some((f) => (f.innerText || '').trim().length > 0 || $('figure,img,.eq-block', f));
+    if (hasContent && opts.separate !== false) { const pb = document.createElement('div'); pb.className = 'page-break'; pb.contentEditable = 'false'; last.appendChild(pb); }
+    else if (!hasContent) fl.forEach((f) => (f.innerHTML = ''));
+    nodes.forEach((n) => last.appendChild(n));
+    paginate();
+    nodes[0] && nodes[0].scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  AD.paginate = paginate;
+  AD.layout = layout;
+  AD.setZoom = setZoom;
+  AD.ensureKatex = ensureKatex;
+  AD.stats = docStats;
+  AD.sheets = sheets;
+
+  // ------------------------------------------------------------------ init
+  const f1 = flowOf(page);
+  if (!f1.children.length) f1.innerHTML = '<p><br></p>';
+  alignRulers();
+  observe();
+  applySize();
+  window.openMenu('home');
+  fitHeight();
+  setZoom(zoom);
+  ensureKatex().catch(() => { /* equations still work as raw LaTeX when offline */ });
+  setTimeout(() => { fitHeight(); if (!userZoomed) fitWidth(true); }, 400);   // after webfonts / layout settle
+})();
