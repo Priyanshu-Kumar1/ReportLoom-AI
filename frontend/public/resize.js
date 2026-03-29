@@ -42,8 +42,9 @@ function startResize(e, el, direction) {
 function performResize(e) {
   if (!resizing || !currentResizeTarget) return;
 
-  const dx = e.clientX - startX;
-  const dy = e.clientY - startY;
+  const z = window.editorZoom || 1;            // pointer deltas are in screen px; the page is scaled
+  const dx = (e.clientX - startX) / z;
+  const dy = (e.clientY - startY) / z;
 
   let newWidth = startWidth;
   let newHeight = startHeight;

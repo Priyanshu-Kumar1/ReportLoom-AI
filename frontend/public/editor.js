@@ -158,8 +158,9 @@ function makeDraggable(el) {
     if (!dragTarget) return;
 
     const pageRect = page.getBoundingClientRect();
-    const dx = e.clientX - pageRect.left - offsetX + page.scrollLeft;
-    const dy = e.clientY - pageRect.top - offsetY + page.scrollTop;
+    const z = window.editorZoom || 1;            // pointer moves in screen px, the page is scaled by the zoom
+    const dx = (e.clientX - pageRect.left - offsetX) / z;
+    const dy = (e.clientY - pageRect.top - offsetY) / z;
 
     const snapX = snapTo(dx, 10);
     const snapY = snapTo(dy, 10);
@@ -388,6 +389,8 @@ function deselectAllElements() {
 
 
 document.addEventListener('keydown', function (e) {
+  // Deleting a character while typing must not delete the whole element
+  if (e.target && (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))) return;
   if (e.key === 'Delete') {
     document.querySelectorAll('.element.selected').forEach(el => {
       // Check if it's NOT in edit mode (no textarea inside)
