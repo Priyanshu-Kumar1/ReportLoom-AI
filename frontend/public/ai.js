@@ -312,39 +312,59 @@
       }
 
       try {
-        const out = await post('generate', {
-          topic: topic.value, data: data.value, mode: mode.value,
-          urls: urls.value.split('\n').map((s) => s.trim()).filter(Boolean),
-        });
-        insertDocument(out);
-        wrap.remove();
-      } catch (e) {
-        status.textContent = '⚠ ' + e.message;
-        go.disabled = false;
-      }
-    };
-  }
+        const resp = await post('generate/stream', {
+          topic: form.topic, data: form.data, mode: form.mode, style: form.style, pages: form.pages ? +form.pages : null,
+          urls: form.urls.split('\n').map((s) => s.trim()).filter(Boolean),
+        }, abort.signal);
+        const reader = resp.body.getReader(), dec = new TextDecoder();
+        let buf = '', result = null;
+        for (;;) {
+          const { value, done: fin } = await reader.read();
+          if (fin) break;
+          buf += dec.decode(value, { stream: true });
+          let nl;
+          while ((nl = buf.indexOf('\n')) >= 0) {
+            const raw = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            if (!raw) continue;
+            const ev = JSON.parse(raw);
+            if (ev.type === 'error') { const e = new Error(ev.error); e.code = ev.code; throw e; }
+            if (ev.type === 'done') result = ev.result; else onEvent(ev);
+          }
+        }
+        if (!result) throw new Error('The server ended the stream before the document was finished.');
 
-  function insertDocument(doc) {
-    // The app's CSS reset flattens headings, so style them explicitly.
-    const H1 = 'font-size:28px;font-weight:700;margin:0 0 14px;line-height:1.25';
-    const H2 = 'font-size:20px;font-weight:700;margin:20px 0 8px;line-height:1.3';
-    const P = 'margin:0 0 10px;line-height:1.55;overflow-wrap:anywhere';
-    const body = el('div', { contentEditable: 'true', style: 'padding:24px 32px;outline:none;box-sizing:border-box;width:100%;max-width:100%' });
-    body.append(el('h1', { textContent: doc.title, style: H1 }));
-    doc.sections.forEach((s) => {
-      body.append(el('h2', { textContent: s.heading, style: H2 }));
-      s.text.split(/\n{2,}/).forEach((p) => p.trim() && body.append(el('p', { textContent: p.trim(), style: P })));
-    });
-    const used = (doc.sources || []).filter((s) => s.ok);
-    if (used.length) {
-      body.append(el('h2', { textContent: 'Sources', style: H2 }));
-      const ul = el('ul');
-      used.forEach((s) => ul.append(el('li', { textContent: s.title || s.url })));
-      body.append(ul);
+        const sA = step('assemble'); sA.t0 = Date.now(); setRun(sA);
+        const nodes = await buildDocument(result);
+        AD.insertBlocks(nodes);
+        line(sA, `Inserted ${nodes.length} blocks · ${(AD.sheets().length)} page(s)`);
+        setDone('assemble');
+        bar.style.width = '100%';
+        clearInterval(timerId);
+        const st = result.stats, tiers = Object.entries(st.tiers).map(([k, v]) => `${v}× ${k === 'quality' ? 'Gemma' : 'small model'}`).join(', ');
+        const sum = el('div', { className: 'prog-sum' });
+        sum.innerHTML = `<b>✓ Done in ${(st.ms / 1000).toFixed(1)} s</b><div>${E(st.words)} words · ${result.sections.length} sections · ${(result.figures || []).length} figure(s) · ${(result.references || []).length} reference(s) · written by ${E(tiers)}</div>` +
+          (st.unverified_numbers ? `<div>⚠ <b>${st.unverified_numbers}</b> number(s) in the text were not found in your data or sources. They are highlighted in yellow in the document: please check them (click a highlight to dismiss it).</div>` : '<div>All numbers in the text come from your data or the sources you gave.</div>') +
+          ((result.references || []).length ? '' : '<div class="muted">No sources were supplied, so there is no reference list. Add article URLs to get cited references.</div>');
+        const again = el('button', { className: 'ghost', textContent: 'Generate another' }), fin = el('button', { className: 'primary', textContent: 'Close' });
+        card.replaceChild(sum, card.querySelector('.gen-row'));
+        card.append(el('div', { className: 'gen-row' }, [fin, again]));
+        fin.onclick = close;
+        again.onclick = () => { abort = null; showForm(form); };
+        abort = null;
+      } catch (e) {
+        clearInterval(timerId);
+        const cancelled = e.name === 'AbortError';
+        const box = el('div', { className: 'gen-err', textContent: cancelled ? 'Cancelled.' : '⚠ ' + e.message });
+        const back = el('button', { className: 'primary', textContent: 'Back' }), x = el('button', { className: 'ghost', textContent: 'Close' });
+        card.replaceChild(box, card.querySelector('.gen-row'));
+        card.append(el('div', { className: 'gen-row' }, [back, x]));
+        abort = null;
+        back.onclick = () => showForm(form);
+        x.onclick = close;
+      }
     }
-    page.appendChild(body);
-    body.scrollIntoView({ behavior: 'smooth' });
+    showForm();
   }
 
   window.openAIGenerate = openGenerate;
