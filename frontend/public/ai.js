@@ -1,29 +1,35 @@
-// AnalyDocs AI: autocomplete + "Generate document" panel.
-// API base: set window.ANALYDOCS_API before this script loads (e.g. http://localhost:8000).
+// AnalyDocs AI: autocomplete + "Generate document" dialog with a live step-by-step breakdown.
+// API base: window.ANALYDOCS_API, or localStorage "ANALYDOCS_API", or the hosted default.
 (() => {
+  'use strict';
+  const page = document.getElementById('page');
+  if (!page) return;
+  const AD = (window.AD = window.AD || {});
   let stored = null;
   try { stored = localStorage.getItem('ANALYDOCS_API'); } catch (e) { /* storage blocked */ }
   const API = (window.ANALYDOCS_API || stored || 'https://analydocs.onrender.com').replace(/\/$/, '');
-  const page = document.getElementById('page');
-  if (!page) return;
+  const $ = (s, r = document) => r.querySelector(s);
 
-  async function post(path, body) {
+  async function post(path, body, signal) {
     const r = await fetch(`${API}/api/ai/${path}/`, {
-      method: 'POST', credentials: 'include',
+      method: 'POST', credentials: 'include', signal,
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || data.detail || `HTTP ${r.status}`);
-    return data;
+    if (!r.ok) {
+      const data = await r.json().catch(() => ({}));
+      const err = new Error(data.error || data.detail || (r.status === 401 || r.status === 403 ? 'Please log in first.' : `HTTP ${r.status}`));
+      err.code = data.code;
+      throw err;
+    }
+    return r;
   }
 
-  // ---------- Autocomplete (ghost suggestion near the caret; Tab accepts, Esc dismisses) ----------
+  // ====================================================================== autocomplete (Tab accepts, Esc dismisses)
   const tip = document.createElement('div');
   tip.id = 'ai-ghost';
   tip.style.cssText = 'position:fixed;display:none;z-index:9999;max-width:420px;padding:4px 8px;border-radius:6px;' +
     'background:#1f2937;color:#e5e7eb;font:13px/1.4 system-ui,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.25);pointer-events:none';
   document.body.appendChild(tip);
-
   let timer = null, seq = 0, current = '';
   const hide = () => { tip.style.display = 'none'; current = ''; };
 
@@ -33,16 +39,14 @@
     let n = sel.anchorNode;
     n = n && n.nodeType === 3 ? n.parentElement : n;
     const host = n && n.closest ? n.closest('[contenteditable="true"]') : null;
-    return host && page.contains(host) ? { host, sel } : null;
+    return host && page.parentElement.contains(host) ? { host, sel } : null;
   }
-
-  function textBeforeCaret(host, sel) {
+  const textBeforeCaret = (host, sel) => {
     const r = document.createRange();
     r.selectNodeContents(host);
     r.setEnd(sel.anchorNode, sel.anchorOffset);
     return r.toString();
-  }
-
+  };
   document.addEventListener('input', () => {
     hide();
     clearTimeout(timer);
@@ -50,37 +54,126 @@
     if (!ctx) return;
     const my = ++seq;
     timer = setTimeout(async () => {          // debounce: only ask once the user pauses
-      const before = textBeforeCaret(ctx.host, ctx.sel);
+      const before = textBeforeCaret(ctx.host, ctx.sel).slice(-1500);
       if (before.trim().length < 12) return;
       try {
-        const { suggestion } = await post('autocomplete', { before });
-        if (my !== seq || !suggestion.trim()) return; // a newer keystroke made this stale
+        const { suggestion } = await (await post('autocomplete', { before })).json();
+        if (my !== seq || !suggestion.trim()) return;           // stale: the user kept typing
         const rect = ctx.sel.getRangeAt(0).getBoundingClientRect();
         tip.textContent = suggestion + '   ⇥ Tab';
-        tip.style.left = Math.min(rect.left, window.innerWidth - 440) + 'px';
+        tip.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 440)) + 'px';
         tip.style.top = rect.bottom + 6 + 'px';
         tip.style.display = 'block';
         current = suggestion;
       } catch (e) { /* autocomplete is best-effort: stay silent */ }
     }, 700);
   });
-
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Tab' && current && editableAtCaret()) {
-      e.preventDefault();
-      document.execCommand('insertText', false, current);
-      hide();
-    } else if (e.key === 'Escape') hide();
+    if (e.key === 'Tab' && current && editableAtCaret()) { e.preventDefault(); document.execCommand('insertText', false, current); hide(); }
+    else if (e.key === 'Escape') hide();
   }, true);
   document.addEventListener('mousedown', hide);
+  document.addEventListener('scroll', hide, true);
 
-  // ---------- Generate panel ----------
-  function el(tag, props = {}, children = []) {
-    const n = Object.assign(document.createElement(tag), props);
-    children.forEach((c) => n.append(c));
-    return n;
+  // ====================================================================== document builder
+  const el = (tag, props = {}, kids = []) => { const n = Object.assign(document.createElement(tag), props); kids.forEach((k) => n.append(k)); return n; };
+  const port = (u) => { try { return new URL(u).port; } catch (e) { return ''; } };
+  const tierLabel = (tier, url) => (tier === 'quality' ? '🐢 Gemma' : `⚡ small model${port(url) ? ' :' + port(url) : ''}`);
+
+  // text block(s) -> DOM blocks: paragraphs, lists and display equations; flagged numbers are highlighted
+  function blocksFromText(text, flag, seenEq = new Set()) {
+    const out = [];
+    const para = (t) => { const p = el('p', { className: 'doc-p' }); p.append(AD.makeInline(t, flag)); return p; };
+    String(text || '').split(/\n\s*\n/).forEach((chunk) => {
+      chunk.split(/(\$\$[^$]+\$\$)/).forEach((seg) => {
+        const m = seg.trim().match(/^\$\$([^$]+)\$\$$/);
+        if (m) {
+          const key = m[1].replace(/\\(?:tag|label)\*?\{[^}]*\}/g, '').replace(/\s+/g, '');
+          if (!seenEq.has(key)) { seenEq.add(key); out.push(AD.mathEl(m[1].trim(), true, true)); }   // small models repeat equations
+          return;
+        }
+        let buf = [], list = null;
+        const flush = () => { if (buf.length) { out.push(para(buf.join(' '))); buf = []; } };
+        const endList = () => { if (list) { out.push(list); list = null; } };
+        seg.split('\n').map((l) => l.trim()).filter(Boolean).forEach((line) => {
+          const ol = line.match(/^\d+[.)]\s+(.*)/), ul = line.match(/^[-•*]\s+(.*)/);
+          if (ol || ul) {
+            flush();
+            const tag = ol ? 'ol' : 'ul';
+            if (!list || list.tagName.toLowerCase() !== tag) { endList(); list = el(tag); }
+            const li = el('li');
+            li.append(AD.makeInline((ol || ul)[1], flag));
+            list.append(li);
+          } else { endList(); buf.push(line); }
+        });
+        endList(); flush();
+      });
+    });
+    return out;
   }
 
+  async function figureNode(fig) {
+    const wait = async (ms) => { const t0 = Date.now(); while (!window.Chart && Date.now() - t0 < ms) await new Promise((r) => setTimeout(r, 100)); return !!window.Chart; };
+    const fc = el('figcaption', { textContent: fig.caption });
+    const figure = el('figure', { className: 'doc-fig' });
+    if (!(await wait(4000))) { figure.append(el('p', { className: 'muted', textContent: '[Chart could not be drawn: Chart.js did not load]' }), fc); return figure; }
+    const c = document.createElement('canvas');
+    c.width = 1000; c.height = 520;
+    const labels = fig.labels.concat(fig.forecast ? fig.forecast.labels : []);
+    const pad = (n) => new Array(n).fill(null);
+    const datasets = [{ label: fig.series_name, data: fig.values.concat(fig.forecast ? pad(fig.forecast.labels.length) : []),
+      borderColor: '#1d4ed8', backgroundColor: fig.type === 'bar' ? '#3b82f6' : 'rgba(59,130,246,.15)', tension: 0.25, pointRadius: 4 }];
+    if (fig.forecast) datasets.push({ label: 'Linear-trend projection', borderDash: [8, 6], borderColor: '#dc2626', backgroundColor: '#dc2626', pointRadius: 4,
+      data: pad(fig.values.length - 1).concat([fig.values[fig.values.length - 1]], fig.forecast.values) });
+    const chart = new window.Chart(c, {
+      type: fig.type === 'bar' ? 'bar' : 'line', data: { labels, datasets },
+      options: { animation: false, responsive: false, devicePixelRatio: 1, spanGaps: false,
+        plugins: { legend: { display: !!fig.forecast, labels: { font: { size: 16 } } } },
+        scales: { x: { ticks: { font: { size: 16 } } }, y: { beginAtZero: fig.type === 'bar', title: { display: true, text: fig.series_name, font: { size: 16 } }, ticks: { font: { size: 16 } } } } },
+      plugins: [{ id: 'bg', beforeDraw(ch) { const x = ch.ctx; x.save(); x.fillStyle = '#fff'; x.fillRect(0, 0, ch.width, ch.height); x.restore(); } }],
+    });
+    await new Promise((r) => setTimeout(r, 60));
+    const img = el('img', { src: c.toDataURL('image/png'), alt: fig.title });
+    img.width = 470; img.height = 244;
+    chart.destroy();
+    figure.append(img, fc);
+    return figure;
+  }
+
+  async function buildDocument(res) {
+    const nodes = [];
+    const ieee = res.numbering === 'roman';
+    nodes.push(el('h1', { className: 'doc-title', textContent: res.title }));
+    nodes.push(el('p', { className: 'doc-sub', textContent: `${res.style_label} · ${new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}` }));
+    const ab = el('p', { className: 'doc-abstract' });
+    ab.append(el('b', { textContent: res.abstract_label + '—' }), AD.makeInline(res.abstract, res.abstract_unverified || []));
+    nodes.push(ab);
+    if (res.keywords && res.keywords.length) {
+      const kw = el('p', { className: 'doc-keywords' });
+      kw.append(el('b', { textContent: 'Index Terms—' }), res.keywords.join(', '));
+      nodes.push(kw);
+    }
+    const seenEq = new Set();
+    const figHost = res.sections.findIndex((s) => s.role === 'results' || s.role === 'findings');
+    const hostIdx = figHost >= 0 ? figHost : Math.min(1, res.sections.length - 1);
+    for (let i = 0; i < res.sections.length; i++) {
+      const s = res.sections[i];
+      const label = res.numbering === 'none' || !s.number ? s.heading : `${s.number}. ${s.heading}`;
+      nodes.push(el('h2', { className: 'doc-h' + (ieee ? ' ieee' : ''), textContent: label }));
+      const body = blocksFromText(s.text, s.unverified || [], seenEq);
+      nodes.push(...body.slice(0, 1));
+      if (i === hostIdx) for (const f of res.figures || []) nodes.push(await figureNode(f));
+      nodes.push(...body.slice(1));
+      if (s.failed) nodes.push(el('p', { className: 'doc-p muted', textContent: '[This section could not be generated. Use Generate again or write it manually.]' }));
+    }
+    if (res.references && res.references.length) {
+      nodes.push(el('h2', { className: 'doc-h ieee', textContent: 'References' }));
+      res.references.forEach((r) => nodes.push(el('p', { className: 'doc-refs', textContent: `[${r.n}] ${r.title}. [Online]. Available: ${r.url}. Accessed: ${r.accessed}.` })));
+    }
+    return nodes;
+  }
+
+  // ====================================================================== dialog
   function openGenerate() {
     if (document.getElementById('ai-gen')) return;
     const topic = el('input', { placeholder: 'Topic (e.g. Impact of solar power in India)' });
