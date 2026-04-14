@@ -132,7 +132,7 @@ export default function EditorPage() {
           >
             {/* FONT GROUP */}
             <div style={{ display: 'grid', gap: '8px', borderRight: '1px solid #ccc', paddingRight: '20px', gridTemplateColumns: 'repeat(6, 30px)',
-                gridTemplateRows: 'repeat(2, 20px)', placeItems: 'center' }}>
+                gridTemplateRows: 'repeat(2, 30px)', placeItems: 'center' }}>
                 <button className='ribbon-element' onClick={() => window.execCmd?.('bold')} title="Bold (Ctrl+B)">𝐁</button>
                 <button className='ribbon-element' onClick={() => window.execCmd?.('italic')} title="Italic (Ctrl+I)">𝑖</button>
                 <button className='ribbon-element' onClick={() => window.execCmd?.('underline')} title="Underline (Ctrl+U)">U̲</button>
@@ -143,27 +143,23 @@ export default function EditorPage() {
                 <button className='ribbon-element' onClick={() => window.execCmd?.('superscript')} title="Superscript">
                   <Superscript size={15} />
                 </button>
-              <FontSelector className="ribbon-element font-selector" onFontChange={applyFont} style={{ gridColumn: "span 4", width: "150px", height: "30px", fontSize: "small", padding: "8px", borderRadius: "4px" }} />
+              <FontSelector className="ribbon-element font-selector" onFontChange={(f) => window.applyFontFamily?.(f)} style={{ gridColumn: "span 4", width: "150px", height: "30px", fontSize: "small", padding: "4px", borderRadius: "4px" }} />
               <div className='ribbon-element' style={{ fontSize: 'small', gridColumn: 'span 2', height: '30px'}}>
                 <select
                   defaultValue="14px"
-                  onChange={(e) => window.execCmdArg?.('fontSize', e.target.value)}
-                  title="Font Size"
+                  onChange={(e) => window.applyFontSizePx?.(e.target.value)}
+                  title="Font size (applies to the selected text)"
                 >
-                  <option value="8px">8</option>
-                  <option value="10px">10</option>
-                  <option value="12px">12</option>
-                  <option value="14px">14</option>
-                  <option value="18px">18</option>
-                  <option value="24px">24</option>
-                  <option value="32px">32</option>
+                  {[8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 36].map((n) => (
+                    <option key={n} value={`${n}px`}>{n}</option>
+                  ))}
                 </select>
               </div>
             </div>
 
             {/* PARAGRAPH GROUP */}
             <div style={{ display: 'grid', gap: '8px', borderRight: '1px solid #ccc', paddingRight: '20px', gridTemplateColumns: 'repeat(4, 30px)',
-                gridTemplateRows: 'repeat(2, 20px)', placeItems: 'center' }}>
+                gridTemplateRows: 'repeat(2, 30px)', placeItems: 'center' }}>
               <button className='ribbon-element' onClick={() => window.execCmd?.('justifyLeft')} title="Align Left">
                 <AlignLeft size={15} />
               </button>
@@ -173,7 +169,7 @@ export default function EditorPage() {
               <button className='ribbon-element' onClick={() => window.execCmd?.('justifyRight')} title="Align Right">
                 <AlignRight size={15} />
               </button>
-              <button className='ribbon-element' onClick={() => window.execCmd?.('justify')} title="Align Justify">
+              <button className='ribbon-element' onClick={() => window.execCmd?.('justifyFull')} title="Justify">
                 <AlignJustify size={15} />
               </button>
               <button className='ribbon-element' onClick={() => window.execCmdArg?.('insertUnorderedList', '')} title="Bullets">
@@ -186,17 +182,19 @@ export default function EditorPage() {
               <button className='ribbon-element' onClick={() => window.execCmd?.('indent')} title="Increase Indent">⇥</button>
             </div>
 
-            {/* STYLE PRESETS (FUTURE) */}
-            <div style={{ display: 'grid', gap: '8px', borderRight: '1px solid #ccc', paddingRight: '20px', gridTemplateColumns: 'repeat(3, 30px)',
-                gridTemplateRows: 'repeat(2, 20px)', placeItems: 'center' }}>
+            {/* STYLE PRESETS */}
+            <div style={{ display: 'grid', gap: '8px', borderRight: '1px solid #ccc', paddingRight: '20px', gridTemplateColumns: 'repeat(3, 34px)',
+                gridTemplateRows: 'repeat(2, 30px)', placeItems: 'center' }}>
               <button className='ribbon-element' title="Normal Text" onClick={() => window.execCmdArg?.('formatBlock', 'p')}>T</button>
               <button className='ribbon-element' title="Heading 1" onClick={() => window.execCmdArg?.('formatBlock', 'h1')}>H1</button>
               <button className='ribbon-element' title="Heading 2" onClick={() => window.execCmdArg?.('formatBlock', 'h2')}>H2</button>
+              <button className='ribbon-element' title="Heading 3" onClick={() => window.execCmdArg?.('formatBlock', 'h3')}>H3</button>
+              <button className='ribbon-element' title="Quote block" onClick={() => window.execCmdArg?.('formatBlock', 'blockquote')}><Quote size={14} /></button>
             </div>
 
             {/* PAGE TOOLS */}
-            <div style={{ display: 'grid', gap: '8px' , gridTemplateColumns: 'repeat(3, 30px)',
-                gridTemplateRows: 'repeat(2, 20px)', placeItems: 'center' }}>
+            <div style={{ display: 'grid', gap: '8px' , gridTemplateColumns: 'repeat(3, auto)',
+                gridTemplateRows: 'repeat(2, 30px)', placeItems: 'center' }}>
               <button className='ribbon-element' onClick={() => window.toggleGridLines?.()} title="Toggle Grid Lines">
                 <LucideGrid size={15} /> Grid
               </button>
@@ -229,8 +227,8 @@ export default function EditorPage() {
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(3, 20px)',
-                gridTemplateRows: 'repeat(2, 20px)',
+                gridTemplateColumns: 'repeat(3, 30px)',
+                gridTemplateRows: 'repeat(2, 30px)',
                 gap: '10px',
                 borderRight: '1px solid #ccc',
                 paddingRight: '20px',
@@ -261,15 +259,15 @@ export default function EditorPage() {
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(2, 20px)',
-                gridTemplateRows: 'repeat(2, 20px)',
+                gridTemplateColumns: 'repeat(2, 30px)',
+                gridTemplateRows: 'repeat(2, 30px)',
                 gap: '10px',
                 borderRight: '1px solid #ccc',
                 paddingRight: '20px',
                 placeItems: 'center',
               }}
             >
-              <button title="FeatherImageico" onClick={() => window.togglePanel?.('image')}>
+              <button title="Image" onClick={() => window.togglePanel?.('image')}>
                 <FeatherImageico size={15} />
               </button>
               <button title="Chart" onClick={() => window.togglePanel?.('chart')}>
@@ -277,12 +275,12 @@ export default function EditorPage() {
               </button>
             </div>
 
-            {/* Tables */}
+            {/* Tables, equations, page breaks */}
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(1, 20px)',
-                gridTemplateRows: 'repeat(2, 20px)',
+                gridTemplateColumns: 'repeat(3, 30px)',
+                gridTemplateRows: 'repeat(2, 30px)',
                 gap: '10px',
                 placeItems: 'center',
               }}
@@ -290,11 +288,34 @@ export default function EditorPage() {
               <button title="Insert Table" onClick={() => window.togglePanel?.('table')}>
                 <Grid size={15} />
               </button>
+              <button title="Insert equation (LaTeX)" onClick={() => window.togglePanel?.('equation')}>
+                <Sigma size={15} />
+              </button>
+              <button title="Page break" onClick={() => window.addPageBreak?.()}>
+                <SeparatorHorizontal size={15} />
+              </button>
             </div>
           </div>
 
 
-          <div id="formatRibbon" className="ribbon" style={{ display: 'none' }}>
+          <div id="formatRibbon" className="ribbon" style={{ display: 'none', gap: '16px', alignItems: 'center' }}>
+            <button title="Undo (Ctrl+Z)" onClick={() => window.execCmd?.('undo')}><Undo2 size={15} /></button>
+            <button title="Redo (Ctrl+Y)" onClick={() => window.execCmd?.('redo')}><Redo2 size={15} /></button>
+            <label className="ribbon-label" title="Text colour">
+              <input type="color" defaultValue="#111111" onChange={(e) => window.execCmdArg?.('foreColor', e.target.value)} />
+              Text
+            </label>
+            <label className="ribbon-label" title="Highlight colour">
+              <input type="color" defaultValue="#fff59d" onChange={(e) => window.execCmdArg?.('hiliteColor', e.target.value)} />
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}><Highlighter size={11} /> Mark</span>
+            </label>
+            <label className="ribbon-label" title="Line spacing">
+              <select defaultValue="1.5" onChange={(e) => window.setLineSpacing?.(e.target.value)}>
+                {['1', '1.15', '1.5', '2', '2.5'].map((v) => <option key={v} value={v}>{v}</option>)}
+              </select>
+              Spacing
+            </label>
+            <button title="Clear formatting" onClick={() => window.clearFormatting?.()}><Eraser size={15} /></button>
             <button onClick={() => window.execCmd?.('justifyLeft')}>⬅️ Left</button>
             <button onClick={() => window.execCmd?.('justifyCenter')}>↔️ Center</button>
             <button onClick={() => window.execCmd?.('justifyRight')}>➡️ Right</button>
@@ -306,19 +327,21 @@ export default function EditorPage() {
         <div id="sidebar">
           <div className='sidebar-toggle-menu'>
             <div className='category-btn-layout'>
-              <button className='sidebar-toggle' onClick={() => window.togglePanel?.('navigation')}>
+              <button className='sidebar-toggle' data-panel="navigation" title="Navigation: headings and pages" onClick={() => window.togglePanel?.('navigation')}>
                 <ListTree size={15} /> <span>Navigation Panel</span>
               </button>
-              <button className='sidebar-toggle' onClick={() => window.togglePanel?.('page_layout')}>
+              <button className='sidebar-toggle' data-panel="page_layout" title="Page layout: size, margins, fonts" onClick={() => window.togglePanel?.('page_layout')}>
                 <svg xmlns="http://www.w3.org/2000/svg" height="15px" viewBox="0 -960 960 960" width="15px" fill="currentColor"><path d="M240-80q-33 0-56.5-23.5T160-160v-640q0-33 23.5-56.5T240-880h320l240 240v480q0 33-23.5 56.5T720-80H240Zm280-520v-200H240v640h480v-440H520ZM240-800v200-200 640-640Z"/></svg>
                 <span>Page Layout</span>
               </button>
-              <button className='sidebar-toggle' onClick={() => window.togglePanel?.('properties')}>
+              <button className='sidebar-toggle' data-panel="properties" title="Properties: selected object and document stats" onClick={() => window.togglePanel?.('properties')}>
                 <MessageSquare size={15} /> <span>Properties</span>
               </button>
             </div>
           </div>
         </div>
+
+        <aside id="sidePanel" className="side-panel" aria-label="Side panel"></aside>
 
         <div id="editor-wrapper">
           <div id="editor-area">
@@ -347,6 +370,13 @@ export default function EditorPage() {
           </div>
         </div>
       </div>
+
+      {/* shared panel used by Image / Chart / Table / Equation (these elements were missing, so those buttons did nothing) */}
+      <div id="configPanel" className="config-panel">
+        <button className="panel-close" onClick={() => window.closeConfigPanel?.()} aria-label="Close panel">×</button>
+        <div id="panelContent"></div>
+      </div>
+      <input type="file" id="imageUpload" accept="image/*" hidden />
       <div id="selectionBox"></div>
     </>
   )
