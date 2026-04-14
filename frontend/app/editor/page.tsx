@@ -1,6 +1,7 @@
 'use client'
 
 import './editor.css'
+import './editor-ui.css'
 
 import Image from 'next/image'
 
@@ -8,7 +9,10 @@ import { useEffect, useState } from 'react'
 import {
   Type, Edit2, List, Minus, MessageSquare, Image as FeatherImageico, BarChart2, Grid, AlignLeft, AlignCenter, AlignRight, AlignJustify
 } from 'react-feather'
-import { ListOrdered, Quote, Superscript, Subscript, Grid as LucideGrid, ListTree,  } from 'lucide-react'
+import {
+  ListOrdered, Quote, Superscript, Subscript, Grid as LucideGrid, ListTree, Sigma, Undo2, Redo2, ZoomIn, ZoomOut,
+  Maximize2, SeparatorHorizontal, Eraser, Highlighter,
+} from 'lucide-react'
 
 import FontSelector from "@/components/FontSelector";
 
@@ -33,74 +37,57 @@ declare global {
     sendToBack?: () => void
     showMore?: () => void
     openAIGenerate?: () => void
+    zoomIn?: () => void
+    zoomOut?: () => void
+    zoomReset?: () => void
+    zoomFit?: () => void
+    applyFontFamily?: (font: string) => void
+    applyFontSizePx?: (px: string) => void
+    setLineSpacing?: (v: string) => void
+    clearFormatting?: () => void
+    addPageBreak?: () => void
+    closeConfigPanel?: () => void
   }
 }
 
+// Scripts load strictly in this order (dynamically added scripts are otherwise async and can run out of order).
+// Note the exact case of NavigationPanel.js: a lowercase path only works on case-insensitive file systems.
+const SCRIPTS: { src: string; module?: boolean }[] = [
+  { src: 'https://cdn.jsdelivr.net/npm/chart.js' },
+  { src: '/editor.js' },
+  { src: '/resize.js' },
+  { src: '/NavigationPanel.js' },
+  { src: '/allComponents.js', module: true },
+  { src: '/dragSelection.js' },
+  { src: '/editor-ui.js' },
+  { src: '/ai.js' },
+]
+
 export default function EditorPage() {
   const [isClient, setIsClient] = useState(false)
-  const applyFont = (font: string) => {
-    const editor = document.getElementById("editor");
-    if (editor) {
-      (editor as HTMLElement).style.fontFamily = `'${font}', sans-serif`;
-    }
-  };
-
 
   useEffect(() => {
     setIsClient(true)
-
-    const chart = document.createElement('script')
-    chart.src = 'https://cdn.jsdelivr.net/npm/chart.js'
-    chart.defer = true
-    document.body.appendChild(chart)
-
-    const editorScript = document.createElement('script')
-    editorScript.src = '/editor.js'
-    editorScript.defer = true
-    document.body.appendChild(editorScript)
-
-    const resizeScript = document.createElement('script')
-    resizeScript.src = '/resize.js'
-    resizeScript.defer = true
-    document.body.appendChild(resizeScript)
-
-    const navigationPanel = document.createElement('script')
-    navigationPanel.src = '/navigationPanel.js'
-    navigationPanel.defer = true
-    document.body.appendChild(navigationPanel)
-
-    const allcomponents = document.createElement('script')
-    allcomponents.src = '/allComponents.js'
-    allcomponents.defer = true
-    allcomponents.type = 'module'
-    document.body.appendChild(allcomponents)
-
-    const dragSelection = document.createElement('script')
-    dragSelection.src = '/dragSelection.js'
-    dragSelection.defer = true
-    document.body.appendChild(dragSelection)
-
-    const aiScript = document.createElement('script')
-    aiScript.src = '/ai.js'
-    aiScript.defer = true
-    document.body.appendChild(aiScript)
-
-    return () => {
-      document.body.removeChild(aiScript)
-      document.body.removeChild(chart)
-      document.body.removeChild(editorScript)
-      document.body.removeChild(resizeScript)
-      document.body.removeChild(navigationPanel)
-      document.body.removeChild(allcomponents)
-      document.body.removeChild(dragSelection)
-    }
   }, [])
+
+  useEffect(() => {
+    if (!isClient) return
+    const added: HTMLScriptElement[] = []
+    for (const s of SCRIPTS) {
+      const el = document.createElement('script')
+      el.src = s.src
+      el.async = false            // keep execution order
+      if (s.module) el.type = 'module'
+      document.body.appendChild(el)
+      added.push(el)
+    }
+    return () => { added.forEach((el) => el.parentNode?.removeChild(el)) }
+  }, [isClient])
 
   if (!isClient) return null
 
   return (
     <>
-      
       <div id="navbar">
         <a href="#" className="logo">
           <Image src="/assets/logo-light.svg" id="logo" alt="AnalyDocs Logo" width={140} height={36} />
@@ -113,8 +100,13 @@ export default function EditorPage() {
             <option value="Legal">Legal (216×356mm)</option>
           </select>
         </div>
-        <button className="ribbon-element" style={{ marginLeft: 'auto', padding: '4px 12px' }}
-          onClick={() => window.openAIGenerate?.()} title="Generate a document with AI">
+        <div className="zoom-bar" role="group" aria-label="Zoom">
+          <button onClick={() => window.zoomOut?.()} title="Zoom out (Ctrl + scroll down)" aria-label="Zoom out"><ZoomOut size={16} /></button>
+          <button id="zoomLabel" onClick={() => window.zoomReset?.()} title="Reset to 100%">100%</button>
+          <button onClick={() => window.zoomIn?.()} title="Zoom in (Ctrl + scroll up, or pinch)" aria-label="Zoom in"><ZoomIn size={16} /></button>
+          <button onClick={() => window.zoomFit?.()} title="Fit page to width" aria-label="Fit width"><Maximize2 size={16} /></button>
+        </div>
+        <button className="gen-btn" onClick={() => window.openAIGenerate?.()} title="Generate a complete document with AI">
           ✨ Generate
         </button>
       </div>
