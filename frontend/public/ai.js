@@ -176,29 +176,141 @@
   // ====================================================================== dialog
   function openGenerate() {
     if (document.getElementById('ai-gen')) return;
-    const topic = el('input', { placeholder: 'Topic (e.g. Impact of solar power in India)' });
-    const data = el('textarea', { placeholder: 'Your data / notes (optional)', rows: 4 });
-    const urls = el('textarea', { placeholder: 'News/article URLs, one per line (optional, max 5)', rows: 3 });
-    const mode = el('select', {}, [
-      el('option', { value: 'fast', textContent: 'Fast: small models only' }),
-      el('option', { value: 'balanced', textContent: 'Balanced: + Gemma polish on intro/conclusion', selected: true }),
-      el('option', { value: 'quality', textContent: 'Quality: Gemma polishes every section (slow)' }),
-    ]);
-    const status = el('div', { style: 'font-size:12px;color:#6b7280;min-height:16px' });
-    const go = el('button', { textContent: 'Generate', style: 'padding:8px 14px;background:#2563eb;color:#fff;border:0;border-radius:6px;cursor:pointer' });
-    const close = el('button', { textContent: 'Close', style: 'padding:8px 14px;border:1px solid #d1d5db;background:#fff;border-radius:6px;cursor:pointer' });
-    const box = el('div', {
-      style: 'display:grid;gap:10px;width:min(520px,92vw);padding:18px;background:#fff;color:#111;border-radius:10px;font:14px system-ui,sans-serif',
-    }, [el('b', { textContent: '✨ Generate a document' }), topic, data, urls, mode, status, el('div', { style: 'display:flex;gap:8px' }, [go, close])]);
-    [topic, data, urls, mode].forEach((n) => (n.style.cssText = 'padding:8px;border:1px solid #d1d5db;border-radius:6px;font:inherit;width:100%;box-sizing:border-box'));
-    const wrap = el('div', { id: 'ai-gen', style: 'position:fixed;inset:0;background:rgba(0,0,0,.45);display:grid;place-items:center;z-index:10000' }, [box]);
+    let abort = null, timerId = null;
+    const wrap = el('div', { id: 'ai-gen' });
+    const card = el('div', { className: 'gen-card', role: 'dialog', 'aria-label': 'Generate a document' });
+    wrap.append(card);
     document.body.appendChild(wrap);
-    close.onclick = () => wrap.remove();
+    const close = () => { if (abort) abort.abort(); clearInterval(timerId); wrap.remove(); };
+    wrap.addEventListener('mousedown', (e) => { if (e.target === wrap && !abort) close(); });
 
-    go.onclick = async () => {
-      if (!topic.value.trim()) { status.textContent = 'Please enter a topic.'; return; }
-      go.disabled = true;
-      status.textContent = 'Planning, reading sources and writing sections in parallel…';
+    function showForm(prefill = {}) {
+      card.innerHTML = '';
+      const topic = el('input', { placeholder: 'Topic, e.g. Growth of solar power capacity in India', value: prefill.topic || '' });
+      const data = el('textarea', { rows: 4, placeholder: 'Your data or notes (optional). To get a chart + forecast, paste numbers like:\nInstalled capacity in GW\n2019: 30\n2020: 36\n2021: 49', value: prefill.data || '' });
+      const urls = el('textarea', { rows: 2, placeholder: 'News / article URLs, one per line (optional, max 5). Only pages that are really read are cited.', value: prefill.urls || '' });
+      const opt = (v, t, sel) => el('option', { value: v, textContent: t, selected: !!sel });
+      const style = el('select', {}, [opt('ieee', 'IEEE-style paper', 1), opt('report', 'Report'), opt('article', 'Article')]);
+      const pages = el('select', {}, [opt('', 'Auto (model decides)', 1), ...[1, 2, 3, 4, 5, 6].map((n) => opt(String(n), n + (n === 1 ? ' page' : ' pages')))]);
+      const mode = el('select', {}, [opt('fast', 'Fast · small models (~20 s)'), opt('balanced', 'Balanced · + Gemma polish (~40 s)', 1), opt('quality', 'Quality · Gemma polishes all (~2 min)')]);
+      if (prefill.style) style.value = prefill.style;
+      if (prefill.pages != null) pages.value = prefill.pages;
+      if (prefill.mode) mode.value = prefill.mode;
+      const lab = (t, n) => el('label', { textContent: t }, [n]);
+      const err = el('div', { className: 'gen-err', hidden: true });
+      const go = el('button', { className: 'primary', textContent: 'Generate' });
+      const cancel = el('button', { className: 'ghost', textContent: 'Close' });
+      card.append(el('h3', { textContent: '✨ Generate a complete document' }), topic, data, urls,
+        el('div', { className: 'gen-grid' }, [lab('Document type', style), lab('Length', pages), lab('Quality', mode)]),
+        el('div', { className: 'gen-hint', textContent: 'Structure follows the chosen template (abstract, numbered sections, conclusion, references). Charts and forecasts are computed only from numbers you provide.' }),
+        err, el('div', { className: 'gen-row' }, [go, cancel]));
+      cancel.onclick = close;
+      topic.focus();
+      go.onclick = () => {
+        if (!topic.value.trim()) { err.hidden = false; err.textContent = 'Please enter a topic.'; return; }
+        run({ topic: topic.value.trim(), data: data.value, urls: urls.value, style: style.value, pages: pages.value, mode: mode.value });
+      };
+    }
+
+    // ---------- live breakdown
+    const STEP_W = { resources: 2, sources: 6, sizing: 6, outline: 8, figures: 2, sections: 50, abstract: 8, polish: 10, references: 2, assemble: 6 };
+    const TITLES = { resources: 'Server resources', sources: 'Reading sources', sizing: 'Title, length and keywords', outline: 'Document structure',
+      figures: 'Figures and data', sections: 'Writing sections (in parallel)', abstract: 'Abstract', polish: 'Polish with the larger model',
+      references: 'References', assemble: 'Building the document' };
+
+    async function run(form) {
+      abort = new AbortController();
+      const t0 = Date.now();
+      card.innerHTML = '';
+      const head = el('div', { className: 'prog-head' }, [el('h3', { textContent: 'Generating: ' + form.topic.slice(0, 80) })]);
+      const clock = el('span', { className: 'stp-ms', textContent: '0.0 s' });
+      head.append(clock);
+      const bar = el('i'); const barWrap = el('div', { className: 'prog-bar' }, [bar]);
+      const list = el('div', { className: 'prog' });
+      const cancel = el('button', { className: 'ghost', textContent: 'Cancel' });
+      card.append(head, barWrap, list, el('div', { className: 'gen-row' }, [cancel]));
+      timerId = setInterval(() => (clock.textContent = ((Date.now() - t0) / 1000).toFixed(1) + ' s'), 100);
+      cancel.onclick = () => { abort.abort(); };
+
+      const steps = {}, done = new Set();
+      let secTotal = 0, secDone = 0;
+      const pct = () => {
+        const tot = Object.values(STEP_W).reduce((a, b) => a + b, 0);
+        let v = [...done].reduce((a, id) => a + (STEP_W[id] || 0), 0);
+        if (!done.has('sections') && secTotal) v += STEP_W.sections * (secDone / secTotal);
+        bar.style.width = Math.min(100, (v / tot) * 100) + '%';
+      };
+      function step(id, label) {
+        if (steps[id]) return steps[id];
+        const ic = el('span', { className: 'stp-ic' }), ms = el('span', { className: 'stp-ms' });
+        const d = el('div', { className: 'stp-d' });
+        const box = el('div', { className: 'stp' }, [el('div', { className: 'stp-top' }, [ic, el('span', { className: 'stp-t', textContent: label || TITLES[id] || id }), ms]), d]);
+        list.append(box);
+        return (steps[id] = { box, ic, ms, d, t0: Date.now() });
+      }
+      const setRun = (s) => { s.box.classList.add('run'); s.box.classList.remove('err'); s.ic.innerHTML = '<span class="spin"></span>'; };
+      const setDone = (id, ok = true) => {
+        const s = step(id);
+        s.box.classList.remove('run'); s.box.classList.toggle('err', !ok);
+        s.ic.textContent = ok ? '✓' : '✗';
+        s.ms.textContent = ((Date.now() - s.t0) / 1000).toFixed(1) + ' s';
+        done.add(id); pct();
+      };
+      const line = (s, html, cls) => { const d = el('div', cls ? { className: cls } : {}); d.innerHTML = html; s.d.append(d); return d; };
+      const E = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+      const badge = (tier, url, extra = '') => `<span class="badge ${tier === 'quality' ? 'q' : ''}">${E(tierLabel(tier, url))}${extra}</span>`;
+      const secRows = {}, polRows = {};
+
+      function onEvent(ev) {
+        if (ev.type === 'step') {
+          const s = step(ev.id, ev.label);
+          if (ev.status === 'start') { if (ev.label) s.box.querySelector('.stp-t').textContent = ev.label; s.t0 = Date.now(); setRun(s); }
+          else {
+            const d = ev.detail || {};
+            if (ev.id === 'resources') line(s, `Free RAM <b>${E(d.ram_free_mb)} MB</b> · free disk <b>${E(d.disk_free_gb)} GB</b>`);
+            if (ev.id === 'sources') line(s, `${E(d.ok)} page(s) read · ${E(d.chunks)} text chunks`);
+            if (ev.id === 'sizing') {
+              line(s, `<b>${E(d.title)}</b>`); line(s, `Length: <b>${E(d.pages)} page(s)</b> · keywords: ${E((d.keywords || []).join(', ') || '-')}`);
+              line(s, `${badge(d.tier, d.url)} <span class="stp-ms">${E(d.ms)} ms</span>`);
+            }
+            if (ev.id === 'outline') {
+              (d.sections || []).forEach((x, i) => line(s, `${i + 1}. <b>${E(x.heading)}</b> <span class="stp-ms">~${E(x.target_words)} words</span>`));
+              line(s, `${badge(d.tier, d.url)} <span class="stp-ms">${E(d.ms)} ms</span>`);
+              secTotal = (d.sections || []).length;
+            }
+            if (ev.id === 'figures') { s.box.querySelector('.stp-t').textContent = ev.label || TITLES.figures; line(s, E(d.note), 'muted'); }
+            if (ev.id === 'references') line(s, E(d.note), 'muted');
+            if (ev.id === 'abstract') line(s, `${badge(d.tier, d.url)} · ${E(d.words)} words · ${E(d.ms)} ms`);
+            setDone(ev.id);
+          }
+        } else if (ev.type === 'source') {
+          const s = step('sources');
+          line(s, ev.ok ? `✓ ${E(ev.title)} <span class="stp-ms">${E(ev.chunks)} chunks · ${E(ev.ms)} ms</span>` : `✗ ${E(ev.url)} <span class="badge err">${E(ev.error)}</span>`);
+        } else if (ev.type === 'section') {
+          const s = step('sections');
+          let r = secRows[ev.index];
+          if (!r) {
+            r = secRows[ev.index] = { ic: el('span', { className: 'stp-ic' }), t: el('span'), w: el('span', { className: 'stp-ms' }), b: el('span') };
+            s.d.append(el('div', { className: 'row-s' }, [r.ic, r.t, r.w, r.b]));
+          }
+          if (ev.status === 'start') { r.ic.innerHTML = '<span class="spin"></span>'; r.t.textContent = `${ev.index + 1}. ${ev.heading}`; r.w.textContent = `~${ev.target_words} w`; }
+          else if (ev.status === 'done') {
+            secDone++; pct();
+            r.ic.textContent = '✓'; r.t.textContent = `${ev.index + 1}. ${ev.heading}`; r.t.title = ev.preview || '';
+            r.w.textContent = `${ev.words}/${ev.target_words} w · ${(ev.ms / 1000).toFixed(1)} s`;
+            r.b.innerHTML = badge(ev.tier, ev.url) + (ev.expanded ? ' <span class="badge">expanded</span>' : '') +
+              (ev.unverified && ev.unverified.length ? ` <span class="badge warn" title="${E(ev.unverified.join(', '))}">⚠ ${ev.unverified.length} to verify</span>` : '');
+          } else { secDone++; pct(); r.ic.textContent = '✗'; r.t.textContent = `${ev.index + 1}. ${ev.heading}`; r.b.innerHTML = `<span class="badge err">${E(ev.error)}</span>`; }
+        } else if (ev.type === 'polish') {
+          const s = step('polish');
+          let r = polRows[ev.name];
+          if (!r) { r = polRows[ev.name] = { ic: el('span', { className: 'stp-ic' }), t: el('span', { textContent: ev.name }), w: el('span', { className: 'stp-ms' }), b: el('span') }; s.d.append(el('div', { className: 'row-s' }, [r.ic, r.t, r.w, r.b])); }
+          if (ev.status === 'start') r.ic.innerHTML = '<span class="spin"></span>';
+          else if (ev.status === 'done') { r.ic.textContent = '✓'; r.w.textContent = (ev.ms / 1000).toFixed(1) + ' s'; r.b.innerHTML = badge(ev.tier, ev.url); }
+          else { r.ic.textContent = '✗'; r.b.innerHTML = `<span class="badge err" title="${E(ev.error)}">kept draft</span>`; }
+        }
+      }
+
       try {
         const out = await post('generate', {
           topic: topic.value, data: data.value, mode: mode.value,
