@@ -119,3 +119,124 @@ def plan(topic: str, mode: str = "auto", llm=None) -> dict:
     return out
 
 
+# ============================================================================ searchers
+def search_news(q: str, n: int = CAPS["news"], days: int = NEWS_DAYS) -> list[dict]:
+    items = []
+    try:
+        root = ET.fromstring(_get("https://www.bing.com/news/search", {"q": q, "format": "rss", "count": n * 3}).content)
+        for it in root.iter("item"):
+            link = _real_url(it.findtext("link") or "")
+            if not link.startswith("http"):
+                continue
+            src = next((c.text for c in it if c.tag.split("}")[-1].lower() == "source" and c.text), "") or _domain(link)
+            items.append(dict(kind="news", title=_text(it.findtext("title")), url=link, publisher=src, date=_iso(it.findtext("pubDate")),
+                              snippet=_text(it.findtext("description"))))
+    except (requests.RequestException, ET.ParseError):
+        items = []
+    if not items:                                           # fallback: headlines only (links are Google redirect pages)
+        try:
+            root = ET.fromstring(_get("https://news.google.com/rss/search", {"q": f"{q} when:{days}d", "hl": "en-IN", "gl": "IN", "ceid": "IN:en"}).content)
+            for it in root.iter("item"):
+                s = it.find("source")
+                title = _text(it.findtext("title"))
+                pub = (s.text if s is not None and s.text else "") or ""
+                items.append(dict(kind="news", title=re.sub(r"\s+-\s+" + re.escape(pub) + r"$", "", title), url=it.findtext("link") or "",
+                                  publisher=pub, date=_iso(it.findtext("pubDate")), snippet="", headline_only=True))
+        except (requests.RequestException, ET.ParseError):
+            return []
+    cutoff = (today() - datetime.timedelta(days=days)).isoformat()
+    items = [i for i in items if not i["date"] or i["date"] >= cutoff]
+    items.sort(key=lambda i: i["date"], reverse=True)
+    return items[:n]
+
+
+def search_web(q: str, n: int = CAPS["web"]) -> list[dict]:
+    try:
+        root = ET.fromstring(_get("https://www.bing.com/search", {"q": q, "format": "rss", "count": n * 3}).content)
+    except (requests.RequestException, ET.ParseError):
+        return []
+    out = []
+    for it in root.iter("item"):
+        link = it.findtext("link") or ""
+        if not link.startswith("http") or "wikipedia.org" in link:      # Wikipedia has its own collector
+            continue
+        out.append(dict(kind="web", title=_text(it.findtext("title")), url=link, publisher=_domain(link), date=_iso(it.findtext("pubDate")),
+                        snippet=_text(it.findtext("description"))))
+    return out[:n]
+
+
+def search_wiki(q: str, n: int = CAPS["wiki"]) -> list[dict]:
+    try:
+        j = _get("https://en.wikipedia.org/w/api.php", {
+            "action": "query", "generator": "search", "gsrsearch": q, "gsrlimit": n, "prop": "extracts|info", "inprop": "url",
+            "exintro": 1, "explaintext": 1, "exchars": 1800, "format": "json", "redirects": 1}).json()
+    except (requests.RequestException, ValueError):
+        return []
+    pages = sorted((j.get("query") or {}).get("pages", {}).values(), key=lambda p: p.get("index", 99))
+    return [dict(kind="wiki", title=p["title"], url=p.get("fullurl") or f"https://en.wikipedia.org/?curid={p['pageid']}",
+                 publisher="Wikipedia", date="", snippet=p.get("extract", ""), text=p.get("extract", "")) for p in pages if p.get("extract")][:n]
+
+
+_STOP = {"the", "and", "for", "with", "from", "that", "this", "into", "about", "what", "when", "how", "why", "latest", "news", "its",
+         "versus", "against", "impact", "effect", "effects", "analysis", "study", "overview"}
+
+
+def _terms(q: str, k: int = 5) -> list[str]:
+    return [w for w in re.findall(r"[A-Za-z][A-Za-z\-]{3,}", q.lower()) if w not in _STOP][:k]
+
+
+def search_papers(q: str, n: int = CAPS["paper"]) -> list[dict]:
+    out, terms = [], _terms(q)
+    if not terms:
+        return []
+    try:    # arXiv
+        root = ET.fromstring(_get("https://export.arxiv.org/api/query", {
+            "search_query": " AND ".join(f"all:{t}" for t in terms), "max_results": n, "sortBy": "relevance"}).content)
+        ns = {"a": "http://www.w3.org/2005/Atom"}
+        for e in root.findall("a:entry", ns):
+            abs_url = (e.findtext("a:id", "", ns) or "").replace("http://", "https://")
+            out.append(dict(kind="paper", title=re.sub(r"\s+", " ", e.findtext("a:title", "", ns)).strip(), url=abs_url,
+                            authors=[a.findtext("a:name", "", ns) for a in e.findall("a:author", ns)],
+                            venue="arXiv:" + abs_url.rsplit("/abs/", 1)[-1], date=(e.findtext("a:published", "", ns) or "")[:10],
+                            publisher="arXiv", snippet=re.sub(r"\s+", " ", e.findtext("a:summary", "", ns)).strip(), doi=""))
+    except (requests.RequestException, ET.ParseError):
+        pass
+    try:    # Crossref
+        j = _get("https://api.crossref.org/works", {"query.bibliographic": " ".join(terms), "rows": n, "sort": "relevance",
+                 "select": "title,author,issued,DOI,container-title,abstract,URL,type"}).json()
+        for it in (j.get("message") or {}).get("items", []):
+            if not it.get("title"):
+                continue
+            yr = ((it.get("issued") or {}).get("date-parts") or [[None]])[0][0]
+            out.append(dict(kind="paper", title=_text(it["title"][0]), url="https://doi.org/" + it["DOI"], doi=it["DOI"],
+                            authors=[(a.get("given", "") + " " + a.get("family", "")).strip() for a in it.get("author", [])],
+                            venue=(it.get("container-title") or [""])[0], date=f"{yr}-01-01" if yr else "", publisher="Crossref",
+                            snippet=_text(it.get("abstract", ""))))
+    except (requests.RequestException, ValueError, KeyError):
+        pass
+    seen, uniq = set(), []
+    for p in out:
+        key = re.sub(r"\W+", "", p["title"].lower())
+        if key and key not in seen and p["snippet"]:            # a paper without an abstract gives no evidence to cite
+            seen.add(key)
+            uniq.append(p)
+    return uniq[:n]
+
+
+# ============================================================================ gathering
+def core_terms(topic: str, fx=None) -> set[str]:
+    """Words a relevant source must mention. For a currency pair only currency-specific words count, so that
+    'Indian films' cannot pass for 'Indian rupee'."""
+    if fx:
+        words = {w.lower() for c in fx for w in re.findall(r"[A-Za-z]+", market.name(c))} - {"indian", "united", "states", "new", "south"}
+        return words | {c.lower() for c in fx} | {"rupees" if "INR" in fx else "", "dollars" if "USD" in fx else ""} - {""}
+    return set(_terms(topic, 8))
+
+
+def _relevant(item: dict, core: set[str]) -> bool:
+    if not core:
+        return True
+    hay = (item["title"] + " " + item.get("snippet", "")).lower()
+    return any(re.search(r"\b" + re.escape(t) + r"\b", hay) for t in core)
+
+
