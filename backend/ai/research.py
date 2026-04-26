@@ -240,3 +240,90 @@ def _relevant(item: dict, core: set[str]) -> bool:
     return any(re.search(r"\b" + re.escape(t) + r"\b", hay) for t in core)
 
 
+def _rank(items: list[dict], cap: int, seen: set) -> list[dict]:
+    out = []
+    for i in items:
+        key = re.sub(r"\W+", "", i["title"].lower())[:60] or i["url"]
+        if key in seen or not i["title"]:
+            continue
+        seen.add(key)
+        out.append(i)
+        if len(out) >= cap:
+            break
+    return out
+
+
+def gather(plan_: dict, topic: str):
+    """Generator: yields ("search", {...}) as each lookup finishes, then ("source", src) for every usable source.
+
+    Source dicts carry an evidence `text` (full article when it could be read, else the snippet / abstract).
+    """
+    if not plan_["needs_web"]:
+        return
+    qs = plan_["queries"] or [topic]
+    jobs = []
+    for q in qs:
+        if plan_["news"] or plan_["fx"]:
+            jobs.append(("news", q, lambda q=q: search_news(q)))
+        jobs.append(("web", q, lambda q=q: search_web(q)))
+    if plan_["papers"]:
+        jobs.append(("paper", qs[0], lambda: search_papers(qs[0])))
+    # Wikipedia is for background: for a currency pair look up the currencies themselves, not the news-style query
+    wiki_q = [market.name(c) for c in plan_["fx"][1:]] + [market.name(c) for c in plan_["fx"][:1]] if plan_["fx"] else [qs[0]]
+    jobs.append(("wiki", wiki_q[0], lambda: search_wiki(wiki_q[0])))
+    fx_job = None
+    if plan_["fx"]:
+        fx_job = ("data", "/".join(plan_["fx"]), lambda: market.fetch_fx(*plan_["fx"]))
+
+    found: dict[str, list] = {"news": [], "web": [], "paper": [], "wiki": []}
+    fx = None
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        futs = {ex.submit(fn): (kind, q) for kind, q, fn in jobs}
+        if fx_job:
+            futs[ex.submit(fx_job[2])] = ("data", fx_job[1])
+        for fut in as_completed(futs):
+            kind, q = futs[fut]
+            try:
+                res = fut.result()
+            except Exception:  # noqa: BLE001 - one failing lookup must not stop the others
+                res = None
+            if kind == "data":
+                fx = res
+                yield "search", dict(kind="data", query=q, count=1 if res else 0)
+            else:
+                found[kind] += res or []
+                yield "search", dict(kind=kind, query=q, count=len(res or []))
+
+    seen: set = set()
+    core = core_terms(topic, plan_["fx"])
+    keep = lambda kind: [i for i in found[kind] if _relevant(i, core)]          # noqa: E731 - drop off-topic hits
+    chosen = (_rank(sorted(keep("news"), key=lambda i: i["date"], reverse=True), CAPS["news"], seen) +
+              _rank(keep("web"), CAPS["web"], seen) + _rank(keep("wiki"), CAPS["wiki"], seen) +
+              _rank(found["paper"], CAPS["paper"], seen))
+
+    # read the full text of news/web pages where possible (several publishers block bots: then the snippet is used)
+    to_read = [c for c in chosen if c["kind"] in ("news", "web") and c["url"].startswith("http") and not c.get("headline_only")]
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        pages = {ex.submit(web.fetch_text, c["url"]): c for c in to_read}
+        for fut in as_completed(pages):
+            c = pages[fut]
+            try:
+                p = fut.result()
+            except Exception:  # noqa: BLE001
+                p = {"ok": False}
+            if p.get("ok") and len(p.get("text", "")) > 300:
+                c["text"] = p["text"][:6000]
+                c["read"] = True
+    for c in chosen:
+        c.setdefault("text", "")
+        if not c["text"]:
+            # evidence rule: a news headline is enough to cite; a web page must have been read or carry a real snippet
+            min_snip = 40 if c["kind"] == "news" else 120
+            c["text"] = (c["snippet"] if len(c["snippet"]) > min_snip else "") or (f"{c['title']} ({c['publisher']}, {c['date']})" if c["kind"] == "news" else "")
+        if c["text"]:
+            yield "source", c
+    if fx:
+        yield "source", fx_source(fx)
+        yield "fx", fx
+
+
