@@ -327,3 +327,51 @@ def gather(plan_: dict, topic: str):
         yield "fx", fx
 
 
+def fx_source(fx: dict) -> dict:
+    facts = market.analyze(fx)
+    fc = market.project(fx)
+    if fc:                                  # the projection is part of the citable data source, so text about it cites the right place
+        facts.append(market.projection_line(fx, fc))
+    return dict(kind="data", title=f"{fx['base']}/{fx['quote']} reference exchange rate", url=fx["url"], publisher="European Central Bank via Frankfurter",
+                date=fx["as_of"], snippet=facts[0], text="\n".join(facts), retrieved=fx["retrieved"])
+
+
+# ============================================================================ references (IEEE style)
+def _initials(name: str) -> str:
+    parts = name.replace(",", " ").split()
+    if len(parts) < 2:
+        return name
+    return " ".join(p[0].upper() + "." for p in parts[:-1]) + " " + parts[-1]
+
+
+def _authors(names: list[str]) -> str:
+    names = [_initials(n) for n in names if n]
+    if not names:
+        return ""
+    if len(names) > 3:
+        return f"{names[0]} et al."
+    return ", ".join(names[:-1]) + (", and " if len(names) > 2 else " and ") + names[-1] if len(names) > 1 else names[0]
+
+
+def _pretty(d: str) -> str:
+    try:
+        return datetime.date.fromisoformat(d[:10]).strftime("%b. %d, %Y").replace(" 0", " ")
+    except ValueError:
+        return ""
+
+
+def format_reference(s: dict, n: int, accessed: str) -> str:
+    k, url = s["kind"], s["url"]
+    if k == "paper":
+        au = _authors(s.get("authors") or [])
+        yr = (s.get("date") or "")[:4]
+        link = f"https://doi.org/{s['doi']}" if s.get("doi") else url
+        return f"[{n}] " + (f"{au}, " if au else "") + f"“{s['title']},” " + (f"{s['venue']}, " if s.get("venue") else "") + (f"{yr}. " if yr else "") + f"[Online]. Available: {link}"
+    if k == "news":
+        d = _pretty(s.get("date", ""))
+        return f"[{n}] {s.get('publisher') or _domain(url)}, “{s['title']},” " + (f"{d}. " if d else "") + f"[Online]. Available: {url}"
+    if k == "data":
+        return (f"[{n}] European Central Bank, “{s['title']} (daily, as of {s['date']}),” via Frankfurter API, retrieved "
+                f"{_pretty(s.get('retrieved', ''))}. [Online]. Available: {url}")
+    pub = s.get("publisher") or _domain(url)
+    return f"[{n}] {s['title']}. {pub}. [Online]. Available: {url}. Accessed: {accessed}."
