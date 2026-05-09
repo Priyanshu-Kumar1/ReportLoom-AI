@@ -23,11 +23,29 @@ def _safe_url(url: str) -> bool:
     try:
         for info in socket.getaddrinfo(p.hostname, None):
             ip = ipaddress.ip_address(info[4][0])
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+            if _blocked_ip(ip):
                 return False
     except (socket.gaierror, ValueError):
         return False
     return True
+
+
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _blocked_ip(ip) -> bool:
+    """True for addresses that must never be fetched (private, loopback, link-local, multicast...).
+
+    NAT64 addresses (64:ff9b::/96, synthesized by many IPv6-only networks) just wrap a public IPv4,
+    so judge the embedded IPv4 instead of rejecting them as 'reserved'.
+    """
+    if ip.version == 6 and ip in _NAT64:
+        ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+        return True
+    return ip.version == 4 and (ip.is_reserved or ip in ipaddress.ip_network("100.64.0.0/10"))
 
 
 def fetch_text(url: str) -> dict:

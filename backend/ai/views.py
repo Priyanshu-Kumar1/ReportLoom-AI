@@ -40,7 +40,9 @@ def _params(request):
     mode = request.data.get("mode", "balanced")
     style = request.data.get("style", "ieee")
     pages = request.data.get("pages")
+    research_mode = request.data.get("research", "auto")
     return dict(
+        research_mode=research_mode if research_mode in ("auto", "on", "off") else "auto",
         topic=topic[:300],
         data=str(request.data.get("data", ""))[:20000],
         urls=[u for u in request.data.get("urls", []) if isinstance(u, str)][:10],
