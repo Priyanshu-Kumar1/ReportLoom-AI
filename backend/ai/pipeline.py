@@ -219,12 +219,13 @@ def size_document(topic, data, urls_ok, style, pages_req, chunks):
                 tier=r["tier"], url=r["url"], ms=r["ms"])
 
 
-def make_outline(topic, title, style, roles, budgets, data, chunks):
+def make_outline(topic, title, style, roles, budgets, data, chunks, focus=""):
     spec = "\n".join(f"{i}. role={r}; default heading '{templates.ROLES[r]['heading']}': {templates.ROLES[r]['brief']}"
                      for i, r in enumerate(roles, 1))
     notes = "\n".join(c["text"][:300] for c in top_chunks(topic, chunks, 3))
     user = (f"Title: {title}\nTopic: {topic}\nStyle: {templates.STYLES[style]['label']}\n"
-            f"Number of sections: {len(roles)}\nSections in order:\n{spec}\nUser data: {data[:1200]}\nNotes:\n{notes}")
+            f"Number of sections: {len(roles)}\nSections in order:\n{spec}\nUser data: {data[:1200]}\nNotes:\n{notes}"
+            + (f"\nFocus: {focus}" if focus else ""))
     r = router.chat_ex([{"role": "system", "content": OUTLINE_SYS}, {"role": "user", "content": user}],
                        prefer="fast", max_tokens=700, temperature=0.3)
     got = (_json_from(r["text"]) or {}).get("sections") or []
@@ -259,7 +260,7 @@ def write_section(ctx: dict, spec: dict, headings: list[str], chunks, fact_lines
     src_index = {s["url"]: s["n"] for s in ctx["source_list"]}
     notes = "\n---\n".join(f"[{src_index.get(h['source'], '?')}] {h['text']}" for h in hits) or "(no web notes)"
     facts = ("\nComputed data facts (quote these exactly):\n" + "\n".join(fact_lines)) \
-        if fact_lines and spec["role"] in ("results", "findings", "discussion", "body") else ""
+        if fact_lines and (ctx.get("fx") or spec["role"] in ("results", "findings", "discussion", "body")) else ""
     fig_note = ""
     if ctx["figures"] and spec["role"] in ("results", "findings"):
         fig_note = "\nFigures that will appear in this section: " + "; ".join(f["caption"] for f in ctx["figures"]) + \
@@ -275,6 +276,7 @@ def write_section(ctx: dict, spec: dict, headings: list[str], chunks, fact_lines
         f"Cover these points in order: " + "; ".join(spec["points"]) + "\n"
         f"Length: about {target} words (no more than {int(target * 1.2)}, at least {int(target * 0.8)}).\n"
         f"User data:\n{data[:3000] or '(none)'}\nNotes:\n{notes}{facts}{fig_note}{math_note}"
+        + (FRESH_RULE.format(today=ctx["today"]) if ctx.get("researched") else "")
     )
     msgs = [{"role": "system", "content": WRITE_SYS}, {"role": "user", "content": user}]
     max_tok = min(1200, int(target * 1.8) + 80)
@@ -291,6 +293,7 @@ def write_section(ctx: dict, spec: dict, headings: list[str], chunks, fact_lines
         if _words(t2) > _words(text):
             text, r, expanded = t2, r2, True
     text = _trim_to_budget(_clean_citations(text, len(ctx["source_list"])), target)
+    text = auto_cite(text, hits, src_index)
     return dict(heading=spec["heading"], role=spec["role"], text=text, words=_words(text), tier=r["tier"], url=r["url"],
                 ms=int((time.time() - t0) * 1000), fallbacks=r["fallbacks"], expanded=expanded,
                 cites=sorted({int(n) for n in re.findall(r"\[(\d{1,2})\]", text)}),
@@ -320,7 +323,7 @@ def polish(text: str, what: str) -> dict:
 
 # ---------------------------------------------------------------------------------------------
 def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, mode: str = "balanced",
-                    style: str = "ieee", pages: int | None = None):
+                    style: str = "ieee", pages: int | None = None, research_mode: str = "auto"):
     """Generator of event dicts. The final event is {"type": "done", "result": {...}}."""
     t_all = time.time()
     style = style if style in templates.STYLES else "ieee"
@@ -346,7 +349,34 @@ def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, m
     source_list = []
     for row in source_rows:
         if row["ok"]:
-            source_list.append(dict(n=len(source_list) + 1, title=row.get("title") or row["url"], url=row["url"]))
+            source_list.append(dict(n=len(source_list) + 1, title=row.get("title") or row["url"], url=row["url"], kind="user"))
+
+    # ---- research: the model decides whether this topic needs the internet, then searches
+    yield _ev("step", id="research_plan", status="start", label="Deciding whether the internet is needed")
+    rplan = research.plan(topic, research_mode, llm=router)
+    yield _ev("step", id="research_plan", status="done", detail=rplan)
+    research_sources, fx = [], None
+    if rplan["needs_web"]:
+        yield _ev("step", id="research", status="start", label=f"Searching the internet ({len(rplan['queries'])} queries)")
+        for kind, item in research.gather(rplan, topic):
+            if kind == "search":
+                yield _ev("search", **item)
+            elif kind == "fx":
+                fx = item
+            else:
+                research_sources.append(item)
+                for c in web.chunk(item["text"]):
+                    chunks.append({"text": c, "source": item["url"], "title": item["title"]})
+                yield _ev("source", kind=item["kind"], ok=True, title=item["title"], url=item["url"], publisher=item.get("publisher", ""),
+                          date=item.get("date", ""), chars=len(item["text"]), read=bool(item.get("read")))
+        counts: dict[str, int] = {}
+        for s in research_sources:
+            counts[s["kind"]] = counts.get(s["kind"], 0) + 1
+        yield _ev("step", id="research", status="done", detail=dict(counts=counts, total=len(research_sources)))
+    for item in research_sources:
+        source_list.append({**item, "n": len(source_list) + 1})
+    researched = bool(research_sources)
+    run_date = research.today()
 
     # ---- sizing
     yield _ev("step", id="sizing", status="start", label="Deciding title, length and keywords")
