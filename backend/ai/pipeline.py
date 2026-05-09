@@ -386,21 +386,38 @@ def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, m
 
     # ---- figures (computed from the user's own numbers, never invented); they take page space, so plan them first
     figures, fact_lines = charts.build_figures(data, topic)
+    user_figs = len(figures)
+    if fx:                                             # live market data: chart, statistics and a clearly labelled projection
+        fx_fc = market.project(fx)
+        fx_fig = market.figure(fx, fx_fc, len(figures) + 1)
+        figures.append(fx_fig)
+        fact_lines += market.fact_lines(fx, fx_fc, fx_fig["id"])
+    focus = ""
+    if fx:
+        focus = (f"This is a market analysis of {fx['base']}/{fx['quote']}: cover the current level and recent history, the drivers of "
+                 "the recent rise or dip (from the news notes), the outlook with scenarios, and the main risks.")
+    elif researched:
+        focus = "Use the most recent developments found in the notes and explain how they affect the topic."
 
     # ---- outline
-    roles = templates.roles_for(style, pages)
+    roles = market_roles(pages) if fx else templates.roles_for(style, pages)
     budgets = templates.word_budgets(style, pages, roles, len(figures))
     yield _ev("step", id="outline", status="start", label=f"Planning the structure ({len(roles)} sections, about {pages} page(s))")
-    outline, omd = make_outline(topic, size["title"], style, roles, budgets, data, chunks)
+    outline, omd = make_outline(topic, size["title"], style, roles, budgets, data, chunks, focus)
+    if fx:
+        outline = market_outline(outline, fx)
     yield _ev("step", id="outline", status="done", detail=dict(sections=outline, **omd))
 
     yield _ev("step", id="figures", status="done",
-              label="Figures", detail=dict(count=len(figures), note=("Built from the numbers you supplied" if figures
-                                                                      else "No numeric series in your data, so no chart is needed")))
+              label="Figures", detail=dict(count=len(figures), note=" · ".join(filter(None, [
+                  "Built from the numbers you supplied" if user_figs else "",
+                  f"{fx['base']}/{fx['quote']} ECB reference rates, weekly, with a labelled linear-trend projection" if fx else "",
+              ])) or "No numeric series in your data, so no chart is needed"))
 
     corpus = "\n".join([topic, data, "\n".join(fact_lines)] + [c["text"] for c in chunks])
     ctx = dict(topic=topic, title=size["title"], data=data, style=style, source_list=source_list, figures=figures,
-               corpus=corpus, math=size.get("math", False))
+               corpus=corpus, math=size.get("math", False), researched=researched, fx=bool(fx),
+               today=run_date.strftime("%d %B %Y"))
     headings = [o["heading"] for o in outline]
 
     # ---- sections in parallel; the big model polishes finished sections in the background
@@ -504,11 +521,20 @@ def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, m
         yield _ev("step", id="polish", status="done", detail=dict(parts=polished_count + 1))
 
     # ---- references: only sources that were really fetched; never invented
-    today = datetime.date.today()
-    references = [dict(n=s["n"], title=s["title"], url=s["url"], accessed=today.strftime("%b. %d, %Y")) for s in source_list]
+    accessed = run_date.strftime("%b. %d, %Y").replace(" 0", " ")
+    references = [dict(n=s["n"], kind=s.get("kind", "web"), title=s["title"], url=s["url"], accessed=accessed,
+                       text=research.format_reference({**s, "kind": "web" if s.get("kind") == "user" else s.get("kind", "web")}, s["n"], accessed))
+                  for s in source_list]
+    kinds = {}
+    for r_ in references:
+        kinds[r_["kind"]] = kinds.get(r_["kind"], 0) + 1
     yield _ev("step", id="references", status="done",
-              label="References", detail=dict(count=len(references),
-                                              note="Only sources that were actually read are listed" if references else "No sources supplied, so no reference list"))
+              label="References", detail=dict(count=len(references), kinds=kinds,
+                                              note="Only sources that were actually read are listed (IEEE format, on their own page)" if references
+                                              else "No sources supplied or found, so no reference list"))
+    finance = bool(fx) or (rplan.get("finance") and researched)
+    level = "financial" if finance else "research" if researched else "standard"
+    disclaimer = dict(level=level, text=DISCLAIMERS[level].format(date=run_date.strftime("%d %B %Y")))
 
     abstract_unverified = ungrounded_numbers(abstract, corpus)
     numbered = []
@@ -523,7 +549,9 @@ def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, m
         title=size["title"], style=style, style_label=templates.STYLES[style]["label"], pages_target=pages,
         abstract_label=templates.STYLES[style]["abstract_label"], abstract=abstract, abstract_unverified=abstract_unverified,
         keywords=size["keywords"] if templates.STYLES[style]["has_keywords"] else [],
-        sections=numbered, figures=figures, references=references, sources=source_rows,
+        sections=numbered, figures=figures, references=references, sources=source_rows, disclaimer=disclaimer,
+        research=dict(used=researched, queries=rplan["queries"], reason=rplan["reason"], fx=bool(fx),
+                      kinds=kinds, retrieved=run_date.isoformat()),
         plan_tier=size["tier"], numbering=templates.STYLES[style]["numbering"],
         stats=dict(ms=int((time.time() - t_all) * 1000), words=sum(s["words"] for s in sections) + _words(abstract),
                    tiers=tiers, failed_sections=failures,
@@ -533,10 +561,10 @@ def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, m
 
 
 def generate(topic: str, data: str = "", urls: list[str] | None = None, mode: str = "balanced",
-             style: str = "ieee", pages: int | None = None) -> dict:
+             style: str = "ieee", pages: int | None = None, research_mode: str = "auto") -> dict:
     """Blocking wrapper: returns the final result (errors propagate as exceptions)."""
     result = None
-    for ev in generate_stream(topic, data, urls, mode, style, pages):
+    for ev in generate_stream(topic, data, urls, mode, style, pages, research_mode):
         if ev["type"] == "done":
             result = ev["result"]
     return result
