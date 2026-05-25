@@ -223,25 +223,28 @@
       if (prefill.style) style.value = prefill.style;
       if (prefill.pages != null) pages.value = prefill.pages;
       if (prefill.mode) mode.value = prefill.mode;
+      const research = el('select', {}, [opt('auto', 'Auto · the model decides', 1), opt('on', 'Always search the internet'), opt('off', 'Off · use only what I give')]);
+      if (prefill.research) research.value = prefill.research;
       const lab = (t, n) => el('label', { textContent: t }, [n]);
       const err = el('div', { className: 'gen-err', hidden: true });
       const go = el('button', { className: 'primary', textContent: 'Generate' });
       const cancel = el('button', { className: 'ghost', textContent: 'Close' });
       card.append(el('h3', { textContent: '✨ Generate a complete document' }), topic, data, urls,
-        el('div', { className: 'gen-grid' }, [lab('Document type', style), lab('Length', pages), lab('Quality', mode)]),
-        el('div', { className: 'gen-hint', textContent: 'Structure follows the chosen template (abstract, numbered sections, conclusion, references). Charts and forecasts are computed only from numbers you provide.' }),
+        el('div', { className: 'gen-grid' }, [lab('Document type', style), lab('Length', pages), lab('Quality', mode), lab('Web research', research)]),
+        el('div', { className: 'gen-hint', textContent: 'Structure follows the chosen template (abstract, numbered sections, conclusion, references). With web research on, the model decides whether your topic needs current news, papers or market data and searches for them (only your topic is sent to search engines, never your pasted data). Charts and projections are computed from real data, not invented.' }),
         err, el('div', { className: 'gen-row' }, [go, cancel]));
       cancel.onclick = close;
       topic.focus();
       go.onclick = () => {
         if (!topic.value.trim()) { err.hidden = false; err.textContent = 'Please enter a topic.'; return; }
-        run({ topic: topic.value.trim(), data: data.value, urls: urls.value, style: style.value, pages: pages.value, mode: mode.value });
+        run({ topic: topic.value.trim(), data: data.value, urls: urls.value, style: style.value, pages: pages.value, mode: mode.value, research: research.value });
       };
     }
 
     // ---------- live breakdown
-    const STEP_W = { resources: 2, sources: 6, sizing: 6, outline: 8, figures: 2, sections: 50, abstract: 8, polish: 10, references: 2, assemble: 6 };
-    const TITLES = { resources: 'Server resources', sources: 'Reading sources', sizing: 'Title, length and keywords', outline: 'Document structure',
+    const STEP_W = { resources: 2, research_plan: 4, research: 10, sources: 4, sizing: 6, outline: 8, figures: 2, sections: 44, abstract: 8, polish: 8, references: 2, assemble: 6 };
+    const KIND = { news: '📰 news', web: '🌐 web', wiki: '📖 wiki', paper: '📄 paper', data: '📊 data' };
+    const TITLES = { resources: 'Server resources', research_plan: 'Does this topic need the internet?', research: 'Searching the internet', sources: 'Reading sources', sizing: 'Title, length and keywords', outline: 'Document structure',
       figures: 'Figures and data', sections: 'Writing sections (in parallel)', abstract: 'Abstract', polish: 'Polish with the larger model',
       references: 'References', assemble: 'Building the document' };
 
@@ -296,6 +299,16 @@
             const d = ev.detail || {};
             if (ev.id === 'resources') line(s, `Free RAM <b>${E(d.ram_free_mb)} MB</b> · free disk <b>${E(d.disk_free_gb)} GB</b>`);
             if (ev.id === 'sources') line(s, `${E(d.ok)} page(s) read · ${E(d.chunks)} text chunks`);
+            if (ev.id === 'research_plan') {
+              line(s, d.needs_web ? '🌐 <b>Yes</b>: ' + E(d.reason || 'live information is needed') : '✓ <b>No</b>: ' + E(d.reason || 'a timeless topic; no search needed'));
+              if (d.needs_web) {
+                const want = [d.news && '📰 news', d.papers && '📄 research papers', d.fx && `📊 ${d.fx[0]}/${d.fx[1]} market data`].filter(Boolean);
+                if (want.length) line(s, 'Looking for: ' + want.join(' · '));
+                (d.queries || []).forEach((q) => line(s, `🔎 <span class="muted">“${E(q)}”</span>`));
+              }
+              if (d.ms) line(s, `${badge(d.tier, d.url)} <span class="stp-ms">${E(d.ms)} ms</span>`);
+            }
+            if (ev.id === 'research') line(s, `Found <b>${E(d.total)}</b> usable source(s): ` + Object.entries(d.counts || {}).map(([k, v]) => `${v}× ${KIND[k] || k}`).join(' · '));
             if (ev.id === 'sizing') {
               line(s, `<b>${E(d.title)}</b>`); line(s, `Length: <b>${E(d.pages)} page(s)</b> · keywords: ${E((d.keywords || []).join(', ') || '-')}`);
               line(s, `${badge(d.tier, d.url)} <span class="stp-ms">${E(d.ms)} ms</span>`);
@@ -310,6 +323,11 @@
             if (ev.id === 'abstract') line(s, `${badge(d.tier, d.url)} · ${E(d.words)} words · ${E(d.ms)} ms`);
             setDone(ev.id);
           }
+        } else if (ev.type === 'search') {
+          line(step('research'), `🔎 ${E(KIND[ev.kind] || ev.kind)} · “${E(ev.query)}” <span class="stp-ms">${E(ev.count)} result(s)</span>`);
+        } else if (ev.type === 'source' && ev.kind) {         // found by the internet search
+          const when = ev.date ? ` · ${E(ev.date)}` : '';
+          line(step('research'), `<span class="badge">${E(KIND[ev.kind] || ev.kind)}</span> ${E((ev.title || '').slice(0, 90))} <span class="stp-ms">${E(ev.publisher || '')}${when}${ev.read ? ' · full text' : ''}</span>`);
         } else if (ev.type === 'source') {
           const s = step('sources');
           line(s, ev.ok ? `✓ ${E(ev.title)} <span class="stp-ms">${E(ev.chunks)} chunks · ${E(ev.ms)} ms</span>` : `✗ ${E(ev.url)} <span class="badge err">${E(ev.error)}</span>`);
@@ -341,7 +359,7 @@
       try {
         const resp = await post('generate/stream', {
           topic: form.topic, data: form.data, mode: form.mode, style: form.style, pages: form.pages ? +form.pages : null,
-          urls: form.urls.split('\n').map((s) => s.trim()).filter(Boolean),
+          urls: form.urls.split('\n').map((s) => s.trim()).filter(Boolean), research: form.research || 'auto',
         }, abort.signal);
         const reader = resp.body.getReader(), dec = new TextDecoder();
         let buf = '', result = null;
@@ -372,7 +390,9 @@
         const sum = el('div', { className: 'prog-sum' });
         sum.innerHTML = `<b>✓ Done in ${(st.ms / 1000).toFixed(1)} s</b><div>${E(st.words)} words · ${result.sections.length} sections · ${(result.figures || []).length} figure(s) · ${(result.references || []).length} reference(s) · written by ${E(tiers)}</div>` +
           (st.unverified_numbers ? `<div>⚠ <b>${st.unverified_numbers}</b> number(s) in the text were not found in your data or sources. They are highlighted in yellow in the document: please check them (click a highlight to dismiss it).</div>` : '<div>All numbers in the text come from your data or the sources you gave.</div>') +
-          ((result.references || []).length ? '' : '<div class="muted">No sources were supplied, so there is no reference list. Add article URLs to get cited references.</div>');
+          ((result.references || []).length ? `<div>📚 ${(result.references || []).length} reference(s) listed on their own page${result.research && result.research.used ? ' · researched on the internet on ' + E(result.research.retrieved) : ''}.</div>`
+            : '<div class="muted">No sources were supplied or found, so there is no reference list. Add article URLs, or turn web research on.</div>') +
+          (result.disclaimer && result.disclaimer.level !== 'standard' ? `<div>⚠ ${E(cap(result.disclaimer.text.replace(/^Disclaimer:\s*/i, '')))}</div>` : '');
         const again = el('button', { className: 'ghost', textContent: 'Generate another' }), fin = el('button', { className: 'primary', textContent: 'Close' });
         card.replaceChild(sum, card.querySelector('.gen-row'));
         card.append(el('div', { className: 'gen-row' }, [fin, again]));
