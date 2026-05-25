@@ -77,6 +77,7 @@
 
   // ====================================================================== document builder
   const el = (tag, props = {}, kids = []) => { const n = Object.assign(document.createElement(tag), props); kids.forEach((k) => n.append(k)); return n; };
+  const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
   const port = (u) => { try { return new URL(u).port; } catch (e) { return ''; } };
   const tierLabel = (tier, url) => (tier === 'quality' ? '🐢 Gemma' : `⚡ small model${port(url) ? ' :' + port(url) : ''}`);
 
@@ -119,17 +120,28 @@
     if (!(await wait(4000))) { figure.append(el('p', { className: 'muted', textContent: '[Chart could not be drawn: Chart.js did not load]' }), fc); return figure; }
     const c = document.createElement('canvas');
     c.width = 1000; c.height = 520;
-    const labels = fig.labels.concat(fig.forecast ? fig.forecast.labels : []);
+    // ISO dates (market data) become short month labels; years and categories stay as they are
+    const fmt = (l) => (/^\d{4}-\d{2}-\d{2}$/.test(l) ? new Date(l + 'T00:00:00').toLocaleDateString(undefined, { month: 'short', year: '2-digit' }) : l);
+    const labels = fig.labels.concat(fig.forecast ? fig.forecast.labels : []).map(fmt);
     const pad = (n) => new Array(n).fill(null);
+    const last = fig.values[fig.values.length - 1];
     const datasets = [{ label: fig.series_name, data: fig.values.concat(fig.forecast ? pad(fig.forecast.labels.length) : []),
-      borderColor: '#1d4ed8', backgroundColor: fig.type === 'bar' ? '#3b82f6' : 'rgba(59,130,246,.15)', tension: 0.25, pointRadius: 4 }];
-    if (fig.forecast) datasets.push({ label: 'Linear-trend projection', borderDash: [8, 6], borderColor: '#dc2626', backgroundColor: '#dc2626', pointRadius: 4,
-      data: pad(fig.values.length - 1).concat([fig.values[fig.values.length - 1]], fig.forecast.values) });
+      borderColor: '#1d4ed8', backgroundColor: fig.type === 'bar' ? '#3b82f6' : 'rgba(59,130,246,.15)', tension: 0.25, pointRadius: fig.values.length > 30 ? 0 : 4 }];
+    if (fig.forecast) {
+      const lead = pad(fig.values.length - 1);
+      datasets.push({ label: 'Linear-trend projection (statistical estimate)', borderDash: [8, 6], borderColor: '#dc2626', backgroundColor: '#dc2626', pointRadius: 3,
+        data: lead.concat([last], fig.forecast.values) });
+      if (fig.forecast.lo) {                          // 80% band as two fine dotted lines, hidden from the legend
+        const band = (arr) => lead.concat([last], arr);
+        datasets.push({ label: 'band-lo', borderDash: [2, 4], borderColor: 'rgba(220,38,38,.55)', pointRadius: 0, borderWidth: 1.5, data: band(fig.forecast.lo) },
+          { label: 'band-hi', borderDash: [2, 4], borderColor: 'rgba(220,38,38,.55)', pointRadius: 0, borderWidth: 1.5, data: band(fig.forecast.hi) });
+      }
+    }
     const chart = new window.Chart(c, {
       type: fig.type === 'bar' ? 'bar' : 'line', data: { labels, datasets },
       options: { animation: false, responsive: false, devicePixelRatio: 1, spanGaps: false,
-        plugins: { legend: { display: !!fig.forecast, labels: { font: { size: 16 } } } },
-        scales: { x: { ticks: { font: { size: 16 } } }, y: { beginAtZero: fig.type === 'bar', title: { display: true, text: fig.series_name, font: { size: 16 } }, ticks: { font: { size: 16 } } } } },
+        plugins: { legend: { display: !!fig.forecast, labels: { font: { size: 15 }, filter: (it) => !String(it.text).startsWith('band-') } } },
+        scales: { x: { ticks: { font: { size: 16 }, maxTicksLimit: 9, maxRotation: 0 } }, y: { beginAtZero: fig.type === 'bar', title: { display: true, text: fig.series_name, font: { size: 16 } }, ticks: { font: { size: 16 } } } } },
       plugins: [{ id: 'bg', beforeDraw(ch) { const x = ch.ctx; x.save(); x.fillStyle = '#fff'; x.fillRect(0, 0, ch.width, ch.height); x.restore(); } }],
     });
     await new Promise((r) => setTimeout(r, 60));
@@ -145,6 +157,13 @@
     const ieee = res.numbering === 'roman';
     nodes.push(el('h1', { className: 'doc-title', textContent: res.title }));
     nodes.push(el('p', { className: 'doc-sub', textContent: `${res.style_label} · ${new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}` }));
+    const dis = res.disclaimer || {};
+    if (dis.level === 'financial' || dis.level === 'research') {        // a short notice on top, the full disclaimer at the end
+      const when = res.research && res.research.retrieved ? res.research.retrieved : '';
+      nodes.push(el('p', { className: 'doc-note', textContent: `⚠ AI-generated from internet sources retrieved on ${when}. ` +
+        (dis.level === 'financial' ? 'Prices, trends and projections are estimates and can be wrong; this is not financial advice. ' : 'It may be incomplete or wrong. ') +
+        'See the disclaimer and References at the end.' }));
+    }
     const ab = el('p', { className: 'doc-abstract' });
     ab.append(el('b', { textContent: res.abstract_label + '—' }), AD.makeInline(res.abstract, res.abstract_unverified || []));
     nodes.push(ab);
@@ -166,9 +185,17 @@
       nodes.push(...body.slice(1));
       if (s.failed) nodes.push(el('p', { className: 'doc-p muted', textContent: '[This section could not be generated. Use Generate again or write it manually.]' }));
     }
+    if (dis.text) {
+      const body = cap(dis.text.replace(/^Disclaimer:\s*/i, ''));
+      const d = el('p', { className: 'doc-disclaimer' });
+      d.append(el('b', { textContent: dis.level === 'standard' ? 'Note. ' : 'Disclaimer. ' }), body);
+      nodes.push(d);
+    }
     if (res.references && res.references.length) {
-      nodes.push(el('h2', { className: 'doc-h ieee', textContent: 'References' }));
-      res.references.forEach((r) => nodes.push(el('p', { className: 'doc-refs', textContent: `[${r.n}] ${r.title}. [Online]. Available: ${r.url}. Accessed: ${r.accessed}.` })));
+      const pb = el('div', { className: 'page-break', contentEditable: 'false' });   // the references get a page of their own
+      nodes.push(pb, el('h2', { className: 'doc-h ieee', textContent: 'References' }));
+      res.references.forEach((r) => nodes.push(el('p', { className: 'doc-refs',
+        textContent: r.text || `[${r.n}] ${r.title}. [Online]. Available: ${r.url}. Accessed: ${r.accessed}.` })));
     }
     return nodes;
   }
