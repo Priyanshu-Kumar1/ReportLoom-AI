@@ -11,14 +11,15 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
-from ai import autocomplete, charts, pipeline, templates, web  # noqa: E402
+from ai import autocomplete, charts, market, pipeline, research, templates, web  # noqa: E402
 from ai.router import Endpoint, ModelRouter, NoModelAvailable  # noqa: E402
 
 LOREM = ("analysis of the topic shows consistent evidence across several independent aspects and contexts " * 4).split()
 
 
 def make_server(name: str, delay: float = 0.0, json_ok: bool = True, words: int = 300, short_first: bool = False, pages: int = 3,
-                math: bool = False, abstract: str | None = None, heading: str | None = None, points: list | None = None):
+                math: bool = False, abstract: str | None = None, heading: str | None = None, points: list | None = None,
+                plan_json: dict | None = None):
     calls = collections.Counter()
     calls.prompts = []
 
@@ -44,6 +45,8 @@ def make_server(name: str, delay: float = 0.0, json_ok: bool = True, words: int 
             user = body["messages"][-1]["content"]
             if "size and title" in sysmsg:
                 kind, txt = "size", (json.dumps({"title": "A Study of X", "pages": pages, "keywords": ["x", "y", "z"], "math": math}) if json_ok else "no json")
+            elif "whether writing a document needs" in sysmsg:
+                kind, txt = "plan", json.dumps(plan_json or {"needs_web": False, "news": False, "papers": False, "queries": [], "reason": "timeless"})
             elif "outlining" in sysmsg:
                 kind = "outline"
                 n = int(user.split("Number of sections:")[1].split()[0])
@@ -68,6 +71,12 @@ def make_server(name: str, delay: float = 0.0, json_ok: bool = True, words: int 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return f"http://127.0.0.1:{srv.server_address[1]}", calls, srv
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    monkeypatch.setattr(research, "gather", lambda plan, topic: iter(()))
+    monkeypatch.setattr(market, "fetch_fx", lambda *a, **k: None)
 
 
 def _router(fast=None, quality=None):
@@ -198,7 +207,7 @@ def test_event_stream_reports_every_step_in_order(stack):
     kinds = [e["type"] for e in evs]
     assert kinds[0] == "start" and kinds[-1] == "done"
     steps = [e["id"] for e in evs if e["type"] == "step" and e["status"] == "done"]
-    assert steps == ["resources", "sizing", "outline", "figures", "sections", "abstract", "polish", "references"]
+    assert steps == ["resources", "research_plan", "sizing", "outline", "figures", "sections", "abstract", "polish", "references"]
     starts = [e for e in evs if e["type"] == "section" and e["status"] == "start"]
     dones = [e for e in evs if e["type"] == "section" and e["status"] == "done"]
     assert len(starts) == len(dones) == 5
