@@ -208,7 +208,7 @@ class GenerateDocument(_Base):
         if err:
             return err
         try:
-            return Response(pipeline.generate(**kw))
+            return Response(json.loads(scrub(json.dumps(public(pipeline.generate(**kw)), default=str))))
         except Exception as e:
             return _fail(e)
 
@@ -224,9 +224,9 @@ class GenerateStream(_Base):
         def lines():
             try:
                 for ev in pipeline.generate_stream(**kw):
-                    yield json.dumps(ev, ensure_ascii=False) + "\n"
+                    yield scrub(json.dumps(public(ev), ensure_ascii=False, default=str)) + "\n"
             except Exception as e:  # noqa: BLE001 - becomes a final error event the UI can display
-                yield json.dumps({"type": "error", **_error_payload(e)}) + "\n"
+                yield scrub(json.dumps({"type": "error", **_error_payload(e)})) + "\n"
 
         resp = StreamingHttpResponse(lines(), content_type="application/x-ndjson")
         resp["Cache-Control"] = "no-cache"
