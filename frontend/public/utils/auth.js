@@ -1,4 +1,5 @@
-const base_url = 'https://analydocs.onrender.com/api/';
+const API_ORIGIN = (() => { try { const s = localStorage.getItem('ANALYDOCS_API'); if (window.ANALYDOCS_API || s) return (window.ANALYDOCS_API || s).replace(/\/$/, ''); } catch (e) {} return ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) ? `${location.protocol}//${location.hostname}:8000` : location.origin; })();
+const base_url = API_ORIGIN + '/api/';
 
 async function login() {
     console.log('Login function called');
@@ -26,18 +27,14 @@ async function login() {
             throw new Error('Login failed');
         }
 
-        // Assuming the response contains a token or user data call prompt to notify the user
-        const data = await response.json();
-        alert(`Login successful! Welcome ${data.username}`);
-
-        // redirect to console page
+        // straight to the console: no pop-up in the way
         window.location.href = '/console';
     } catch (error) {
         console.error('Login error:', error);
-        alert('Login failed. Please try again.');
+        const box = document.querySelector('.auth-error');
+        if (box) { box.textContent = 'Wrong username or password, or the server is not reachable.'; box.hidden = false; }
+        else alert('Login failed. Please try again.');
     }
-
-    console.log(getCookie('access_token'));
 }
 
 async function signup() {

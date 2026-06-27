@@ -1,6 +1,7 @@
+const API_ORIGIN = (() => { try { const s = localStorage.getItem('ANALYDOCS_API'); if (window.ANALYDOCS_API || s) return (window.ANALYDOCS_API || s).replace(/\/$/, ''); } catch (e) {} return ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) ? `${location.protocol}//${location.hostname}:8000` : location.origin; })();
 window.createProject = async (formData) => { // Now accepts FormData
     try {
-        const response = await fetch('https://analydocs.onrender.com/api/projectmanager/create/', {
+        const response = await fetch(API_ORIGIN + '/api/projectmanager/create/', {
             method: 'POST',
             body: formData, // Send the FormData object directly
             credentials: 'include', // Important for cookies
@@ -25,7 +26,7 @@ window.createProject = async (formData) => { // Now accepts FormData
 
 window.getProjects = async () => {
     try {
-        const response = await fetch('https://analydocs.onrender.com/api/projectmanager/list/', {
+        const response = await fetch(API_ORIGIN + '/api/projectmanager/list/', {
             method: 'GET',
             credentials: 'include', // Important for cookies
         });
@@ -46,7 +47,7 @@ window.getProjects = async () => {
 
 window.handleProjectClick = async (projectId) => {
     try {
-        const response = await fetch(`https://analydocs.onrender.com/api/projectmanager/select?project_id=${projectId}`, {
+        const response = await fetch(`${API_ORIGIN}/api/projectmanager/select?project_id=${projectId}`, {
             method: 'GET',
             credentials: 'include', // Important for cookies
         });
