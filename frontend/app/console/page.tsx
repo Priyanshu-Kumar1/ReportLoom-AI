@@ -7,140 +7,120 @@ import Image from 'next/image'
 
 import './console.css'
 import { Sun, Moon } from 'react-feather'
+import { useRequireAuth, logout, apiBase } from '../lib/auth'
 
-interface Project {
-  project_id: number;
-  name: string;
-  data_context: string;
-  date_from: string;
-  date_to: string;
+interface Doc {
+  id: string;
+  title: string;
+  topic: string;
+  style: string;
+  words: number;
+  pages: number;
+  updated_at: string;
 }
 
-// Extend the Window interface to include createProject, now expecting FormData
-declare global {
-  interface Window {
-    createProject: (formData: FormData) => Promise<Project>;
-    // getProjects should return a Promise that gives an json to print in console
-    getProjects: () => Promise<Project[]>;
-    handleProjectClick: (projectId: number) => void;
-  }
+const STYLE_LABEL: Record<string, string> = { ieee: 'IEEE-style paper', report: 'Report', article: 'Article' }
+
+function ago(iso: string): string {
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000)
+  if (s < 60) return 'just now'
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`
+  return new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 }
 
+const ACCEPT = '.pdf,.docx,.xlsx,.csv,.txt,.md,.json'
+const MAX_FILES = 5
+const MAX_MB = 5
+
+const emptyForm = {
+  name: '', topic: '', data: '', urls: '', from: '', to: '',
+  style: 'ieee', pages: '', mode: 'fast', research: 'auto',
+}
 
 export default function ProjectPage() {
   const [showDialog, setShowDialog] = useState(false)
-  const [projects, setProjects] = useState<Project[]>([])
+  const [docs, setDocs] = useState<Doc[] | null>(null)      // null = still loading
   const [isDark, setIsDark] = useState(false)
+  const { ready, username } = useRequireAuth()      // the console is only shown to a logged-in user
 
-  // State to hold the selected files for upload
-  const [selectedFiles, setSelectedFiles] = useState<File[]>([]); // Specify File[] type
-  // Ref for the hidden file input to programmatically trigger it
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  // "Create Project" dialog: everything typed or dropped here is handed to the editor, which generates the document live
+  const [form, setForm] = useState(emptyForm)
+  const [files, setFiles] = useState<File[]>([])
+  const [dragging, setDragging] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const set = (patch: Partial<typeof emptyForm>) => { setForm((f) => ({ ...f, ...patch })); setError('') }
 
   useEffect(() => {
+    if (!ready) return
     const savedTheme = localStorage.getItem('theme') || 'light'
     const isDarkMode = savedTheme === 'dark'
     setIsDark(isDarkMode)
     document.documentElement.classList.toggle('dark', isDarkMode)
 
-    const projectmanager = document.createElement('script')
-    projectmanager.src = '/utils/projectmanager.js'
-    projectmanager.async = true
-    document.body.appendChild(projectmanager)
+    // the documents this user has created (stored on the server, visible only to their owner)
+    fetch(`${apiBase()}/api/ai/documents/`, { credentials: 'include' })
+      .then((r) => { if (r.status === 401 || r.status === 403) { window.location.replace('/auth'); return [] } return r.ok ? r.json() : [] })
+      .then(setDocs)
+      .catch(() => setDocs([]))
+  }, [ready])
 
-    projectmanager.onload = () => {
-      window.getProjects()
-    .then(projects => {
-      console.log('Fetched projects:', projects);
-      setProjects(projects);
+  const removeDoc = async (d: Doc) => {
+    if (!window.confirm(`Delete "${d.title}"? This cannot be undone.`)) return
+    const r = await fetch(`${apiBase()}/api/ai/documents/${d.id}/`, { method: 'DELETE', credentials: 'include' })
+    if (r.ok || r.status === 404) setDocs((cur) => (cur || []).filter((x) => x.id !== d.id))
+  }
+
+  const addFiles = (incoming: FileList | File[]) => {
+    const list = Array.from(incoming)
+    const problems: string[] = []
+    setFiles((cur) => {
+      const next = [...cur]
+      for (const f of list) {
+        if (next.length >= MAX_FILES) { problems.push(`Only ${MAX_FILES} files can be used.`); break }
+        if (f.size > MAX_MB * 1024 * 1024) { problems.push(`${f.name} is larger than ${MAX_MB} MB.`); continue }
+        if (!next.some((x) => x.name === f.name && x.size === f.size)) next.push(f)
+      }
+      return next
     })
-    .catch(error => {
-      console.error('Error fetching projects:', error);
-    });
-    };
+    setError(problems[0] || '')
+  }
 
-    
+  const closeDialog = () => { if (!busy) { setShowDialog(false); setError('') } }
 
-  }, [])
-
-  // Function to handle file selection from input
-  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files) {
-      setSelectedFiles(Array.from(e.target.files)); // Convert FileList to Array
+  const handleCreate = async () => {
+    if (!form.topic.trim()) { setError('Please enter the topic of the document.'); return }
+    if (form.from && form.to && form.to < form.from) { setError('"To" date must not be before "From" date.'); return }
+    setBusy(true)
+    setError('')
+    try {
+      let data = form.data.trim()
+      if (files.length) {                              // the server reads the dropped files (CSV, XLSX, DOCX, PDF, TXT, MD, JSON)
+        const body = new FormData()
+        files.forEach((f) => body.append('files', f))
+        const r = await fetch(`${apiBase()}/api/ai/extract/`, { method: 'POST', body, credentials: 'include' })
+        if (r.status === 401 || r.status === 403) { window.location.replace('/auth'); return }
+        if (!r.ok) throw new Error('The files could not be read. Please try again.')
+        const out = await r.json()
+        const failed = (out.files || []).filter((x: { ok: boolean }) => !x.ok)
+        if (failed.length) {
+          setError(failed.map((x: { name: string; error: string }) => `${x.name}: ${x.error}`).join('  ·  ') + '. Remove those files and press Create again.')
+          return
+        }
+        data = [data, out.text].filter(Boolean).join('\n\n')
+      }
+      sessionStorage.setItem('ad_autogen', JSON.stringify({
+        topic: form.topic.trim(), data, urls: form.urls, style: form.style, pages: form.pages, mode: form.mode,
+        research: form.research, date_from: form.from, date_to: form.to, name: form.name.trim(),
+      }))
+      window.location.href = '/editor'
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Something went wrong. Please try again.')
+    } finally {
+      setBusy(false)
     }
-  };
-
-  // Function to trigger click on hidden file input when the div is clicked
-  const handleDragDropAreaClick = () => {
-    fileInputRef.current?.click(); // Use optional chaining in case ref is null
-  };
-
-  // NEW: Handle file drag over event
-  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault(); // Prevent default behavior (e.g., opening file in browser)
-    e.stopPropagation();
-    // Optional: Add visual feedback like changing border color
-    // e.currentTarget.classList.add('border-blue-500');
-  };
-
-  // NEW: Handle file drop event
-  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault(); // Prevent default behavior
-    e.stopPropagation();
-    // Optional: Remove visual feedback
-    // e.currentTarget.classList.remove('border-blue-500');
-
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      setSelectedFiles(Array.from(e.dataTransfer.files));
-      e.dataTransfer.clearData(); // Clear the data transfer after successful drop
-    }
-  };
-
-
-  const handleCreateProject = () => {
-    const name = (document.getElementById('project-name') as HTMLInputElement).value.trim()
-    const data_context = (document.getElementById('data-context') as HTMLTextAreaElement).value.trim()
-    const data_file = (document.getElementById('data-file') as HTMLInputElement).value.trim()
-    const date_from = (document.getElementById('start-date') as HTMLInputElement).value
-    const date_to = (document.getElementById('end-date') as HTMLInputElement).value
-
-    if (!name) {
-      alert('Please fill name field.')
-      return
-    }
-    if (!data_context) {
-      alert('Please fill data context field.')
-      return
-    }
-    if (!data_file) {
-      alert('Please select at least one file.')
-      return
-    }
-    if (!date_from || !date_to) {
-      alert('Please select a valid date range.')
-      return
-    }
-
-    // New: Create FormData object to include files
-    const formData = new FormData();
-    formData.append('name', name);
-    formData.append('data_context', data_context);
-    formData.append('date_from', date_from);
-    formData.append('date_to', date_to);
-
-    // Append each selected file
-    selectedFiles.forEach(file => {
-      formData.append('file', file); // 'file' should match your Django backend's field name for the file(s)
-    });
-
-    // Call the global createProject function defined in projectmanager.js
-    // Now passing FormData instead of a plain object
-    window.createProject(formData)
-      .then((newProject: Project) => {
-        setProjects(prev => [...prev, newProject])
-        setShowDialog(false)
-        setSelectedFiles([]);
-      })
   }
 
   function toggleTheme(event: React.MouseEvent<HTMLButtonElement, MouseEvent>): void {
