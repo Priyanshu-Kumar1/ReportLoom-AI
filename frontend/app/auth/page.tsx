@@ -4,6 +4,7 @@ import Image from 'next/image'
 import { useEffect, useState } from 'react'
 
 import './auth.css'
+import { currentUser } from '../lib/auth'
 
 // Declare global functions for TypeScript
 declare global {
@@ -17,6 +18,7 @@ export default function AuthPage() {
   const [mode, setMode] = useState<'login' | 'signup'>('login')
 
   useEffect(() => {
+    currentUser().then((u) => { if (u) window.location.replace('/console') })   // already signed in: skip the form
     const auth = document.createElement('script')
     auth.src = '/utils/auth.js'
     auth.async = true
@@ -69,6 +71,7 @@ export default function AuthPage() {
               className="login-password-input p-3 border border-gray-300 rounded outline-none focus:ring-2 focus:ring-blue-500"
               required
             />
+            <p className="auth-error text-red-600 text-sm" hidden></p>
             <button type="submit" className="bg-blue text-white py-3 rounded hover:bg-blue-700 font-semibold">
               Login
             </button>
