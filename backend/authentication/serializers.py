@@ -41,7 +41,6 @@ class LoginSerializer(serializers.Serializer):
     password = serializers.CharField(write_only=True, required=True)
 
     def validate(self, attrs):
-        print("Validating login with data:", attrs)
         user = User.objects.filter(username=attrs['username']).first()
         if user is None or not user.check_password(attrs['password']):
             raise serializers.ValidationError("Invalid credentials")

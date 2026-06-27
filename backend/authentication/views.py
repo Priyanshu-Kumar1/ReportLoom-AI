@@ -1,10 +1,12 @@
 from django.shortcuts import render
 
+from django.conf import settings
 from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework_simplejwt.authentication import JWTAuthentication
+from .customauthclass.authentication import CookieJWTAuthentication
 from .serializers import RegisterSerializer, LoginSerializer
 
 from .utils import format_drf_errors
@@ -29,7 +31,7 @@ class RegisterView(APIView):
                 secure=False,
                 samesite='None',
                 path="/",
-                domain='analydocs.onrender.com',
+                domain=settings.COOKIE_DOMAIN,
                 max_age=60 * 60 * 24
             )
             response.set_cookie(
@@ -39,7 +41,7 @@ class RegisterView(APIView):
                 secure=True,
                 samesite='None',
                 path="/",
-                domain='analydocs.onrender.com',
+                domain=settings.COOKIE_DOMAIN,
                 max_age=60 * 60 * 24
             )
             response.set_cookie(
@@ -49,7 +51,7 @@ class RegisterView(APIView):
                 secure=True,
                 samesite='None',
                 path="/",
-                domain='analydocs.onrender.com',
+                domain=settings.COOKIE_DOMAIN,
                 max_age=None
             )
             return response
@@ -63,7 +65,6 @@ class LoginView(APIView):
     permission_classes = []
     authentication_classes = []
     def post(self, request):
-        print("Logging in user with data:", request.data)
         serializer = LoginSerializer(data=request.data)
         if serializer.is_valid():
             # Don't access serializer.data - just use the user directly
@@ -77,7 +78,7 @@ class LoginView(APIView):
                 secure=True,
                 samesite='None',
                 path="/",
-                domain='analydocs.onrender.com',
+                domain=settings.COOKIE_DOMAIN,
                 max_age=60 * 60 * 24
             )
             response.set_cookie(
@@ -87,7 +88,7 @@ class LoginView(APIView):
                 secure=True,
                 samesite='None',
                 path="/",
-                domain='analydocs.onrender.com',
+                domain=settings.COOKIE_DOMAIN,
                 max_age=60 * 60 * 24
             )
             response.set_cookie(
@@ -97,7 +98,7 @@ class LoginView(APIView):
                 secure=True,
                 samesite='None',
                 path="/",  
-                domain='analydocs.onrender.com',
+                domain=settings.COOKIE_DOMAIN,
                 max_age=60 * 60 * 24
             )
             return response
@@ -115,3 +116,23 @@ class ClearAllUsers(APIView):
         # Clear all users in the database
         User.objects.all().delete()
         return Response({"message": "All users have been cleared."}, status=status.HTTP_200_OK)
+
+class MeView(APIView):
+    """200 with the user's name when the cookie session is valid, 401 otherwise. The frontend gates every page on this."""
+    permission_classes = [IsAuthenticated]
+    authentication_classes = [CookieJWTAuthentication]
+
+    def get(self, request):
+        return Response({"id": str(request.user.id), "username": request.user.username})
+
+
+class LogoutView(APIView):
+    """Clear the auth cookies."""
+    permission_classes = []
+    authentication_classes = []
+
+    def post(self, request):
+        response = Response({"message": "Logged out"}, status=status.HTTP_200_OK)
+        for key in ("access_token", "refresh_token", "user_id"):
+            response.delete_cookie(key, path="/", domain=settings.COOKIE_DOMAIN, samesite="None")
+        return response
