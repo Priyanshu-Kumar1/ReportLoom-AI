@@ -263,6 +263,11 @@
     if (!c) return;
     c.style.height = Math.max(320, window.innerHeight - c.getBoundingClientRect().top - 8) + 'px';
   }
+  // the toolbar can change height (wrapping, tabs, fonts loading): keep the workspace exactly below it
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(() => fitHeight());
+    ['#navbar', '.ribbon-layout'].forEach((s) => { const n = $(s); if (n) ro.observe(n); });
+  }
   let rz = null;
   window.addEventListener('resize', () => {
     clearTimeout(rz);
@@ -703,12 +708,94 @@
     paginate();
     nodes[0] && nodes[0].scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
+  AD.loadContent = (frag) => {                       // put a saved document back on the pages
+    const fl = sheets().map(flowOf);
+    fl.forEach((f) => (f.innerHTML = ''));
+    fl[0].appendChild(frag);
+    paginate();
+    renumberEquations();
+  };
   AD.paginate = paginate;
   AD.layout = layout;
   AD.setZoom = setZoom;
   AD.ensureKatex = ensureKatex;
   AD.stats = docStats;
   AD.sheets = sheets;
+
+  // ------------------------------------------------------------------ custom text cursor
+  // The browser's caret takes the text colour, so it vanishes on same-coloured backgrounds. We draw our own:
+  // a dark core with a white halo is readable on any colour. If it cannot be positioned the native caret is restored.
+  const caret = document.createElement('div');
+  caret.id = 'ad-caret';
+  document.body.appendChild(caret);
+  let caretRaf = 0;
+  function placeCaret() {
+    cancelAnimationFrame(caretRaf);
+    caretRaf = requestAnimationFrame(() => {
+      const s = getSelection();
+      const ae = document.activeElement;
+      const editing = s && s.rangeCount && s.isCollapsed && ae && ae.isContentEditable && inDoc(s.anchorNode);
+      if (!editing) { caret.style.display = 'none'; document.documentElement.classList.remove('ad-caret-fallback'); return; }
+      const r = s.getRangeAt(0);
+      let rect = r.getClientRects()[0];
+      if (!rect || (!rect.height && !rect.width)) {                     // empty line: use the line's box
+        let n = s.anchorNode;
+        n = n.nodeType === 3 ? n.parentElement : n;
+        const b = n.getBoundingClientRect(), cs = getComputedStyle(n);
+        const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.4;
+        rect = { left: b.left + (parseFloat(cs.paddingLeft) || 0), top: b.top + (parseFloat(cs.paddingTop) || 0), height: lh };
+      }
+      if (!rect || !isFinite(rect.left) || !rect.height) { caret.style.display = 'none'; document.documentElement.classList.add('ad-caret-fallback'); return; }
+      document.documentElement.classList.remove('ad-caret-fallback');
+      caret.style.cssText = `display:block;left:${rect.left}px;top:${rect.top}px;height:${rect.height}px`;
+      caret.classList.remove('blink'); void caret.offsetWidth; caret.classList.add('blink');   // solid while typing, blinks when idle
+    });
+  }
+  ['selectionchange', 'input', 'keyup', 'mouseup', 'focusin', 'focusout'].forEach((ev) => document.addEventListener(ev, placeCaret, true));
+  window.addEventListener('resize', placeCaret);                  // `resize` fires on the window, not the document
+  area.addEventListener('scroll', placeCaret);
+  area.addEventListener('ad:zoom', placeCaret);
+  window.addEventListener('ad:paginated', placeCaret);
+
+  // ------------------------------------------------------------------ toolbar mirrors what is under the cursor
+  const CMD_BY_TITLE = { Bold: 'bold', Italic: 'italic', Underline: 'underline', Strikethrough: 'strikeThrough', Subscript: 'subscript',
+    Superscript: 'superscript', 'Align Left': 'justifyLeft', Center: 'justifyCenter', 'Align Right': 'justifyRight', Justify: 'justifyFull',
+    Bullets: 'insertUnorderedList', 'Numbered List': 'insertOrderedList' };
+  const firstFont = (ff) => String(ff || '').split(',')[0].replace(/["']/g, '').trim();
+  function syncToolbar() {
+    const s = getSelection();
+    if (!s || !s.rangeCount || !inDoc(s.anchorNode)) return;
+    let n = s.anchorNode;
+    n = n.nodeType === 3 ? n.parentElement : n;
+    if (!n) return;
+    const cs = getComputedStyle(n);
+    const fs = $('#fontSelector');
+    if (fs) {                                      // show the font in use, written in that font
+      const name = firstFont(cs.fontFamily);
+      let opt = [...fs.options].find((o) => o.value.toLowerCase() === name.toLowerCase());
+      if (!opt && name) { opt = new Option(name, name); fs.add(opt, 0); }
+      if (opt) { fs.value = opt.value; fs.style.fontFamily = `'${opt.value}', serif`; fs.title = 'Font: ' + opt.value; }
+    }
+    const sz = $('#homeRibbon select[title^="Font size"]');
+    if (sz) {
+      const px = Math.round(parseFloat(cs.fontSize)) + 'px';
+      if (![...sz.options].some((o) => o.value === px)) {
+        const o = new Option(String(parseInt(px, 10)), px);
+        const after = [...sz.options].find((x) => parseInt(x.value, 10) > parseInt(px, 10));
+        sz.add(o, after || null);
+      }
+      sz.value = px;
+    }
+    $$('#ribbonContainer button[title]').forEach((b) => {
+      const cmd = CMD_BY_TITLE[b.title.replace(/\s*\(.*\)$/, '')];
+      if (!cmd) return;
+      let on = false;
+      try { on = document.queryCommandState(cmd); } catch (e) { /* unsupported */ }
+      b.classList.toggle('on', !!on);
+    });
+  }
+  let syncRaf = 0;
+  document.addEventListener('selectionchange', () => { cancelAnimationFrame(syncRaf); syncRaf = requestAnimationFrame(syncToolbar); });
 
   // ------------------------------------------------------------------ init
   const f1 = flowOf(page);
