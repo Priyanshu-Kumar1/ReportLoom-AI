@@ -228,31 +228,81 @@ export default function ProjectPage() {
                 </label>
               </div>
 
-              {/* Footer Buttons */}
-              <div className="flex justify-end gap-3 mt-6">
-                <button
-                  type="button" // Change to type="button" to prevent form submission
-                  onClick={() => setShowDialog(false)}
-                  className="px-4 py-2 border rounded text-gray-600 hover:bg-gray-100"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
-                >
-                  Create
-                </button>
+              <label className="cp-field">Data context
+                <textarea className="cp-input" rows={4} value={form.data} onChange={(e) => set({ data: e.target.value })}
+                  placeholder={'Describe what the data represents or add anything the document should use.\nTip: lines like "2022: 63" and "2023: 73" give you a chart and a projection.'} />
+              </label>
+
+              <div
+                className={`cp-drop ${dragging ? 'is-over' : ''}`}
+                onClick={() => fileInputRef.current?.click()}
+                onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); setDragging(true) }}
+                onDragLeave={(e) => { e.preventDefault(); setDragging(false) }}
+                onDrop={(e) => { e.preventDefault(); e.stopPropagation(); setDragging(false); if (e.dataTransfer.files?.length) addFiles(e.dataTransfer.files) }}
+                role="button" tabIndex={0}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInputRef.current?.click() } }}
+              >
+                <p><strong>Drag &amp; drop your data files here</strong>, or click to choose</p>
+                <p className="cp-hint">CSV, Excel (.xlsx), Word (.docx), PDF, TXT, MD or JSON · up to {MAX_FILES} files, {MAX_MB} MB each</p>
+                <input ref={fileInputRef} type="file" id="data-file" multiple hidden accept={ACCEPT}
+                  onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
+              </div>
+              {files.length > 0 && (
+                <ul className="cp-files">
+                  {files.map((f) => (
+                    <li key={f.name + f.size}>
+                      <span className="cp-fname">📄 {f.name}</span>
+                      <span className="cp-fsize">{(f.size / 1024).toFixed(f.size > 102400 ? 0 : 1)} KB</span>
+                      <button type="button" className="cp-fx" title="Remove" onClick={() => setFiles((cur) => cur.filter((x) => x !== f))}>×</button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <label className="cp-field"><span>Article URLs <span className="cp-opt">(optional, one per line)</span></span>
+                <textarea className="cp-input" rows={2} value={form.urls} onChange={(e) => set({ urls: e.target.value })} placeholder="https://…" />
+              </label>
+
+              <div className="cp-row">
+                <label className="cp-field">From
+                  <input type="date" className="cp-input" value={form.from} onChange={(e) => set({ from: e.target.value })} />
+                </label>
+                <label className="cp-field">To
+                  <input type="date" className="cp-input" value={form.to} onChange={(e) => set({ to: e.target.value })} />
+                </label>
+              </div>
+
+              <div className="cp-grid">
+                <label className="cp-field">Document type
+                  <select className="cp-input" value={form.style} onChange={(e) => set({ style: e.target.value })}>
+                    <option value="ieee">IEEE-style paper</option><option value="report">Report</option><option value="article">Article</option>
+                  </select>
+                </label>
+                <label className="cp-field">Length
+                  <select className="cp-input" value={form.pages} onChange={(e) => set({ pages: e.target.value })}>
+                    <option value="">Auto (decided for you)</option>
+                    {[1, 2, 3, 4, 5, 6].map((n) => <option key={n} value={String(n)}>{n} {n === 1 ? 'page' : 'pages'}</option>)}
+                  </select>
+                </label>
+                <label className="cp-field">Quality
+                  <select className="cp-input" value={form.mode} onChange={(e) => set({ mode: e.target.value })}>
+                    <option value="fast">Fast</option><option value="balanced" disabled>Balanced (coming soon)</option><option value="quality" disabled>Thorough (coming soon)</option>
+                  </select>
+                </label>
+                <label className="cp-field">Web research
+                  <select className="cp-input" value={form.research} onChange={(e) => set({ research: e.target.value })}>
+                    <option value="auto">Auto</option><option value="on">Always search</option><option value="off">Off</option>
+                  </select>
+                </label>
+              </div>
+
+              {error && <p className="cp-error" role="alert">{error}</p>}
+
+              <div className="cp-actions">
+                <button type="button" className="cp-cancel" onClick={closeDialog} disabled={busy}>Cancel</button>
+                <button type="submit" className="cp-create" disabled={busy}>{busy ? 'Reading your files…' : 'Create'}</button>
               </div>
             </form>
-
-            {/* Close X */}
-            <button
-              className="absolute top-3 right-4 text-xl font-bold text-gray-500 hover:text-gray-700"
-              onClick={() => setShowDialog(false)}
-            >
-              ×
-            </button>
           </div>
         </div>
       )}
