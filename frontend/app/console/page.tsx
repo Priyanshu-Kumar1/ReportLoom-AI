@@ -131,6 +131,8 @@ export default function ProjectPage() {
     localStorage.setItem('theme', newTheme);
   }
 
+  if (!ready) return <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', color: '#6b7280' }}>Checking your session…</div>
+
   return (
     <div className="min-h-screen bg-white text-gray-900 px-10 py-6 main-body">
       {/* Navbar */}
@@ -145,25 +147,32 @@ export default function ProjectPage() {
           />
         </a>
         <nav>
-            <button
-                className="create-project-btn"
-                onClick={() => setShowDialog(true)}
-                title="Create New Project"
-              >
-                <Plus size={16} />
-                Create Project
-              </button>
+          <button
+            className="create-project-btn"
+            onClick={() => setShowDialog(true)}
+            title="Create New Project"
+          >
+            <Plus size={16} />
+            Create Project
+          </button>
 
           <button className="dark-toggle" onClick={toggleTheme} title="Toggle Theme">
             {isDark ? <Sun /> : <Moon />}
           </button>
+          <span className="signed-in" title={`Signed in as ${username}`}>
+            <span className="avatar-dot">{username.charAt(0).toUpperCase()}</span>
+            <button className="logout-btn" onClick={() => logout()}>Log out</button>
+          </span>
         </nav>
       </header>
 
-      <div className="flex flex-wrap gap-6 mx-10 my-10">
-        {projects.length === 0 ? (
+      {docs && docs.length > 0 && <h2 className="docs-heading">Your documents <span>{docs.length}</span></h2>}
+      <div className="docs-grid">
+        {docs === null ? (
+          <p className="docs-empty">Loading your documents…</p>
+        ) : docs.length === 0 ? (
           <div className="w-full text-center text-gray-500 relative no-project-div">
-            <p className="text-lg">You have no projects yet. Create one!</p>
+            <p className="text-lg">You have no documents yet. Create one!</p>
             <div className="arrow">
               <svg
                 className="text-blue-500"
@@ -182,93 +191,41 @@ export default function ProjectPage() {
             </div>
           </div>
         ) : (
-          projects.map((proj, i) => (
-            <div
-              key={i}
-              className="project-card border rounded-lg p-4 shadow hover:shadow-md transition w-[250px] bg-gray-50"
-              onClick={() => window.handleProjectClick(proj.project_id)}
-            >
-              <h2 className="font-semibold text-lg">{proj.name}</h2>
-              <p className="text-sm text-gray-500 mb-2">{proj.data_context}</p>
-              <p className="text-xs text-gray-400">
-                {proj.date_from} → {proj.date_to}
+          docs.map((d) => (
+            <article key={d.id} className="doc-card" role="link" tabIndex={0}
+              onClick={() => { window.location.href = `/editor?doc=${d.id}` }}
+              onKeyDown={(e) => { if (e.key === 'Enter') window.location.href = `/editor?doc=${d.id}` }}>
+              <div className="doc-thumb" aria-hidden>📄</div>
+              <h3 className="doc-title">{d.title}</h3>
+              {d.topic && <p className="doc-topic">{d.topic}</p>}
+              <p className="doc-meta">
+                {STYLE_LABEL[d.style] || 'Document'} · {d.pages} {d.pages === 1 ? 'page' : 'pages'} · {d.words.toLocaleString()} words
               </p>
-            </div>
+              <p className="doc-time">Edited {ago(d.updated_at)}</p>
+              <button className="doc-del" title="Delete" aria-label={`Delete ${d.title}`}
+                onClick={(e) => { e.stopPropagation(); removeDoc(d) }}>🗑</button>
+            </article>
           ))
         )}
       </div>
 
-      {/* Dialog */}
+      {/* Create Project dialog */}
       {showDialog && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex justify-center items-center z-50">
-          <div className="bg-white w-[90%] max-w-xl rounded-lg shadow-lg p-6 relative">
-            <h2 className="text-2xl font-semibold mb-4">Create New Project</h2>
-            <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); handleCreateProject(); }}>
-              <div className="space-y-4">
-                {/* Project Name */}
-                <div>
-                  <label htmlFor="project-name" className="block font-medium mb-1">Project Name</label>
-                  <input
-                    type="text"
-                    className="w-full border px-3 py-2 rounded"
-                    placeholder="e.g. Market Analysis Q2"
-                    id="project-name"
-                    name='project-name'
-                  />
-                </div>
+        <div className="cp-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) closeDialog() }}>
+          <div className="cp-dialog" role="dialog" aria-label="Create New Project">
+            <button className="cp-x" onClick={closeDialog} aria-label="Close">×</button>
+            <h2 className="cp-title">Create New Project</h2>
+            <p className="cp-sub">Describe the document. The editor opens and writes it live: structure, sources, charts and references.</p>
 
-                {/* Data Context */}
-                <div>
-                  <label htmlFor="data-context" className="block font-medium mb-1">Data Context</label>
-                  <textarea
-                    className="w-full border px-3 py-2 rounded"
-                    placeholder="Describe what the data represents..."
-                    id="data-context"
-                    name='data_context'
-                  />
-                </div>
-
-                {/* File Upload (Drag + Drop area) */}
-                <div
-                  className="border-2 border-dashed border-gray-300 rounded-md p-6 text-center hover:bg-gray-50 cursor-pointer transition"
-                  onClick={handleDragDropAreaClick} // Click handler for the div
-                  onDragOver={handleDragOver} // NEW: Add drag over handler
-                  onDrop={handleDrop} // NEW: Add drop handler
-                >
-                  <p className="text-sm text-gray-600">Drag & drop your files here, or click to upload.</p>
-                  <input
-                    type="file"
-                    id="data-file"
-                    multiple
-                    className="hidden"
-                    ref={fileInputRef} // Assign ref to the input
-                    onChange={handleFileInputChange} // Changed function name
-                    name='files' // Add name for FormData
-                    accept=".pdf,.doc,.docx,.xls,.xlsx,.csv" // Optional: specify accepted file types
-                  />
-                  {selectedFiles.length > 0 && (
-                    <div className="mt-2 text-sm text-gray-700">
-                      <p>Selected Files:</p>
-                      <ul className="list-disc list-inside">
-                        {selectedFiles.map((file, index) => (
-                          <li key={index}>{file.name}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
-
-                {/* Time Frame */}
-                <div className="flex gap-4">
-                  <div className="flex-1">
-                    <label htmlFor="start-date" className="block font-medium mb-1">From</label>
-                    <input type="date" className="w-full border px-3 py-2 rounded" id="start-date" name='date_from' />
-                  </div>
-                  <div className="flex-1">
-                    <label htmlFor="end-date" className="block font-medium mb-1">To</label>
-                    <input type="date" className="w-full border px-3 py-2 rounded" id="end-date" name='date_to' />
-                  </div>
-                </div>
+            <form className="cp-form" onSubmit={(e) => { e.preventDefault(); handleCreate() }}>
+              <div className="cp-row">
+                <label className="cp-field">Project name
+                  <input className="cp-input" placeholder="e.g. Market Analysis Q2" value={form.name} onChange={(e) => set({ name: e.target.value })} />
+                </label>
+                <label className="cp-field"><span>Topic <span className="cp-req">*</span></span>
+                  <input className="cp-input" placeholder="e.g. INR versus USD, or Growth of solar power in India" value={form.topic}
+                    onChange={(e) => set({ topic: e.target.value })} autoFocus />
+                </label>
               </div>
 
               {/* Footer Buttons */}
