@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 
 import FontSelector from "@/components/FontSelector";
+import { useRequireAuth, logout } from '../lib/auth'
 
 declare global {
   interface Window {
@@ -36,7 +37,7 @@ declare global {
     bringToFront?: () => void
     sendToBack?: () => void
     showMore?: () => void
-    openAIGenerate?: () => void
+    openAIGenerate?: (opts?: { auto?: unknown }) => void
     zoomIn?: () => void
     zoomOut?: () => void
     zoomReset?: () => void
@@ -65,13 +66,14 @@ const SCRIPTS: { src: string; module?: boolean }[] = [
 
 export default function EditorPage() {
   const [isClient, setIsClient] = useState(false)
+  const { ready, username } = useRequireAuth()      // nothing below is shown or loaded until the server confirms the login
 
   useEffect(() => {
     setIsClient(true)
   }, [])
 
   useEffect(() => {
-    if (!isClient) return
+    if (!isClient || !ready) return
     const added: HTMLScriptElement[] = []
     for (const s of SCRIPTS) {
       const el = document.createElement('script')
@@ -82,14 +84,14 @@ export default function EditorPage() {
       added.push(el)
     }
     return () => { added.forEach((el) => el.parentNode?.removeChild(el)) }
-  }, [isClient])
+  }, [isClient, ready])
 
-  if (!isClient) return null
+  if (!isClient || !ready) return <div className="boot-splash">Checking your session…</div>
 
   return (
     <>
       <div id="navbar">
-        <a href="#" className="logo">
+        <a href="/console" className="logo" title="Back to the console">
           <Image src="/assets/logo-light.svg" id="logo" alt="AnalyDocs Logo" width={140} height={36} />
         </a>
         <div className='page-size'>
@@ -109,6 +111,11 @@ export default function EditorPage() {
         <button className="gen-btn" onClick={() => window.openAIGenerate?.()} title="Generate a complete document with AI">
           ✨ Generate
         </button>
+        <span id="saveState" className="save-state" aria-live="polite"></span>
+        <div className="user-chip" title={`Signed in as ${username}`}>
+          <span className="avatar">{username.charAt(0).toUpperCase()}</span>
+          <button className="link-btn" onClick={() => logout()}>Log out</button>
+        </div>
       </div>
 
       <div className="ribbon-layout">
@@ -131,8 +138,8 @@ export default function EditorPage() {
             }}
           >
             {/* FONT GROUP */}
-            <div style={{ display: 'grid', gap: '8px', borderRight: '1px solid #ccc', paddingRight: '20px', gridTemplateColumns: 'repeat(6, 30px)',
-                gridTemplateRows: 'repeat(2, 30px)', placeItems: 'center' }}>
+            <div className="rg rg-font" style={{ display: 'grid', gap: '8px', borderRight: '1px solid #e5e7eb', paddingRight: '20px', gridTemplateColumns: 'repeat(6, 40px)',
+                gridTemplateRows: 'repeat(2, 34px)', placeItems: 'center' }}>
                 <button className='ribbon-element' onClick={() => window.execCmd?.('bold')} title="Bold (Ctrl+B)">𝐁</button>
                 <button className='ribbon-element' onClick={() => window.execCmd?.('italic')} title="Italic (Ctrl+I)">𝑖</button>
                 <button className='ribbon-element' onClick={() => window.execCmd?.('underline')} title="Underline (Ctrl+U)">U̲</button>
@@ -143,8 +150,8 @@ export default function EditorPage() {
                 <button className='ribbon-element' onClick={() => window.execCmd?.('superscript')} title="Superscript">
                   <Superscript size={15} />
                 </button>
-              <FontSelector className="ribbon-element font-selector" onFontChange={(f) => window.applyFontFamily?.(f)} style={{ gridColumn: "span 4", width: "150px", height: "30px", fontSize: "small", padding: "4px", borderRadius: "4px" }} />
-              <div className='ribbon-element' style={{ fontSize: 'small', gridColumn: 'span 2', height: '30px'}}>
+              <FontSelector className="ribbon-element font-selector" onFontChange={(f) => window.applyFontFamily?.(f)} style={{ gridColumn: "span 4", width: "100%", minWidth: "176px", height: "34px", fontSize: "13px", padding: "0 6px", borderRadius: "8px" }} />
+              <div className='ribbon-element' style={{ fontSize: 'small', gridColumn: 'span 2', height: '34px', width: '100%' }}>
                 <select
                   defaultValue="14px"
                   onChange={(e) => window.applyFontSizePx?.(e.target.value)}

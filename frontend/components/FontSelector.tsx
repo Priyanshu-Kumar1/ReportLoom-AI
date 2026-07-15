@@ -58,7 +58,9 @@ export default function FontSelector({ onFontChange, style, className }: Props) 
   }, []);
 
   // The editor loads each font it needs (one stylesheet per font) so several fonts can be used in one document
+  const [value, setValue] = useState("Times New Roman");
   const handleFontChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    setValue(e.target.value);
     onFontChange?.(e.target.value);
   };
 
@@ -69,11 +71,11 @@ export default function FontSelector({ onFontChange, style, className }: Props) 
       id="fontSelector"
       title="Font (applies to the selected text)"
       onChange={handleFontChange}
-      style={style}
-      defaultValue="Times New Roman"
+      style={{ ...style, fontFamily: `'${value}', serif` }}
+      value={value}
     >
       {fonts.map((font) => (
-        <option key={font.family} value={font.family}>
+        <option key={font.family} value={font.family} style={{ fontFamily: `'${font.family}', serif` }}>
           {font.family}
         </option>
       ))}

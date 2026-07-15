@@ -24,3 +24,21 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+/* ===== custom mouse pointers =====
+   The system pointer is white on some setups and disappears on light pages. These are dark with a white outline,
+   so they are visible on every background (light, dark or coloured). */
+:root {
+  /* compact sizes: a 17px arrow and a slim 9x18 I-beam */
+  --cur-arrow: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='17' height='17' viewBox='0 0 28 28'><path d='M5 3 L5 22 L10 17.4 L13.6 25 L16.6 23.6 L13 16.2 L20 16.2 Z' fill='%23111827' stroke='white' stroke-width='2.4' stroke-linejoin='round'/></svg>") 3 2, default;
+  --cur-link: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='17' height='17' viewBox='0 0 28 28'><path d='M5 3 L5 22 L10 17.4 L13.6 25 L16.6 23.6 L13 16.2 L20 16.2 Z' fill='%232563eb' stroke='white' stroke-width='2.4' stroke-linejoin='round'/></svg>") 3 2, pointer;
+  --cur-text: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='9' height='18' viewBox='0 0 9 18'><path d='M1.5 1.5h6M1.5 16.5h6M4.5 1.5v15' stroke='white' stroke-width='3.6' stroke-linecap='round' fill='none'/><path d='M1.5 1.5h6M1.5 16.5h6M4.5 1.5v15' stroke='%23111827' stroke-width='1.4' stroke-linecap='round' fill='none'/></svg>") 4 9, text;
+}
+html, body { cursor: var(--cur-arrow); }
+a, button, select, summary, label[for], [role="button"], [onclick], .menu-tab, .project-card, .category-btn-layout button,
+.sidebar-toggle, .create-project-btn, .dark-toggle, [class*="cursor-pointer"], input[type="checkbox"], input[type="radio"],
+input[type="color"], input[type="file"] { cursor: var(--cur-link) !important; }
+input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="file"]):not([type="range"]), textarea,
+[contenteditable="true"], .flow, .flow * { cursor: var(--cur-text) !important; }
+.flow .eq, .flow .eq-block, .flow mark.unverified, .flow a { cursor: var(--cur-link) !important; }
+button:disabled { cursor: not-allowed !important; }
