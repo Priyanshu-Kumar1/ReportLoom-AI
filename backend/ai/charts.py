@@ -21,6 +21,17 @@ def _num(s: str) -> float:
     return float(s.replace(",", ""))
 
 
+def _clean_name(raw: str) -> str:
+    """'year,solar_gw' (a CSV header) -> 'solar (GW)'; plain sentences are left as they are."""
+    if "," in raw and len(raw) < 60:
+        raw = raw.split(",")[-1].strip()
+        raw = raw.replace("_", " ").strip()
+        parts = raw.split()
+        if len(parts) > 1 and len(parts[-1]) <= 3 and parts[-1].isalpha():
+            raw = " ".join(parts[:-1]) + f" ({parts[-1].upper()})"
+    return raw
+
+
 def _from_pairs(text: str):
     labels, values, unit, name = [], [], "", ""
     last_text = ""
@@ -32,8 +43,8 @@ def _from_pairs(text: str):
             labels.append(m.group(1).strip())
             values.append(_num(m.group(2)))
             unit = unit or m.group(3)
-        elif line.strip():
-            last_text = line.strip().rstrip(":").strip()
+        elif line.strip() and not line.lstrip().startswith("["):      # skip "[File: x.csv]" / "[Sheet: y]" markers
+            last_text = _clean_name(line.strip().rstrip(":").strip())
     if len(values) >= 3:
         # "Installed capacity in GW" -> name "Installed capacity (GW)", unit "GW"
         u = re.search(r"\b(?:in|\()\s*([A-Za-z%$€₹/]{1,8})\)?$", name)

@@ -75,10 +75,20 @@ def _weekly(daily: "OrderedDict[str, float]") -> list[tuple[str, float]]:
     return list(weeks.values())
 
 
-def fetch_fx(base: str, quote: str, days: int = 400) -> dict | None:
-    """Daily ECB reference rates for the last `days` days. None when the service is unreachable."""
+def fetch_fx(base: str, quote: str, days: int = 400, period: tuple | None = None) -> dict | None:
+    """Daily ECB reference rates for the last `days` days, or for the user's period (from, to) when given.
+    None when the service is unreachable."""
     end = today()
     start = end - datetime.timedelta(days=days)
+    if period and period[0]:
+        try:
+            start = datetime.date.fromisoformat(period[0])
+            if period[1]:
+                end = min(end, datetime.date.fromisoformat(period[1]))
+        except ValueError:
+            pass
+        if (end - start).days < 45:                 # too few points for statistics: widen the window backwards
+            start = end - datetime.timedelta(days=45)
     url = f"{API}/{start.isoformat()}..{end.isoformat()}"
     try:
         r = requests.get(url, params={"base": base, "symbols": quote}, headers=HEADERS, timeout=TIMEOUT)
