@@ -7,8 +7,8 @@ Two model tiers:
             where quality matters (final polish) and as a fallback.
 
 All endpoints are plain OpenAI-compatible llama.cpp servers, set through env vars:
-  AI_FAST_URLS     comma-separated base URLs, e.g. http://103.181.20.53:8010,http://103.181.20.53:8011
-  AI_QUALITY_URL   e.g. http://103.181.20.53:8009
+  AI_FAST_URLS     comma-separated base URLs, e.g. http://127.0.0.1:8010,http://127.0.0.1:8011
+  AI_QUALITY_URL   e.g. http://127.0.0.1:8009   (leave empty to run everything in the fast mode)
 """
 import os
 
@@ -23,6 +23,13 @@ def _urls(name: str) -> list[str]:
 
 FAST_URLS = _urls("AI_FAST_URLS")
 QUALITY_URLS = _urls("AI_QUALITY_URL")
+
+# Hosted model API (an https endpoint, e.g. a free OpenAI-compatible provider). The key lives only in the server's
+# environment; it is sent as a bearer token and never reaches a browser.
+API_KEY = os.getenv("AI_API_KEY", "")
+API_MODEL = os.getenv("AI_API_MODEL", "")             # model name the provider expects; empty for local llama.cpp
+CHAT_PATH = os.getenv("AI_CHAT_PATH", "/v1/chat/completions")
+API_RETRIES = int(os.getenv("AI_API_RETRIES", "4"))   # free tiers answer 429 when a burst is too big: wait and retry
 
 # Request budgets (seconds). The slow tier gets more time; the fast tier fails
 # quickly so the router can move on to the next endpoint.
