@@ -20,10 +20,12 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # See https://docs.djangoproject.com/en/4.2/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-=22(bc5^iwhv4(6gg+umoqz_3z-l=0y(pv#%i&n7^sl8&fx&%c'
+import os as _os
+SECRET_KEY = _os.getenv("DJANGO_SECRET_KEY") or 'django-insecure-=22(bc5^iwhv4(6gg+umoqz_3z-l=0y(pv#%i&n7^sl8&fx&%c'
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = _os.getenv("DJANGO_DEBUG", "1") == "1"
+SITE_DIR = _os.getenv("SITE_DIR", "")       # hosted demo: folder of the exported website, served by Django itself
 
 ALLOWED_HOSTS = ['*']
 
@@ -90,7 +92,10 @@ tmpPostgres = urlparse(os.getenv("DATABASE_URL") or "")
 # Database
 # https://docs.djangoproject.com/en/4.2/ref/settings/#databases
 
-if os.getenv("DATABASE_URL") and os.getenv("LOCAL_DEV") != "1":
+# Auth cookies are scoped to the hosted domain in production; on a local machine they must have no domain
+COOKIE_DOMAIN = os.getenv("COOKIE_DOMAIN", None if os.getenv("LOCAL_DEV") == "1" or not os.getenv("DATABASE_URL") else 'analydocs.onrender.com') or None
+
+if os.getenv("DATABASE_URL") and os.getenv("LOCAL_DEV") != "1" and os.getenv("USE_SQLITE") != "1":
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.postgresql',
@@ -107,7 +112,7 @@ else:
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': BASE_DIR / 'db.local.sqlite3',
+            'NAME': os.getenv("SQLITE_PATH") or BASE_DIR / 'db.local.sqlite3',
         }
     }
 
@@ -145,7 +150,8 @@ REST_FRAMEWORK = {
 from datetime import timedelta
 
 SIMPLE_JWT = {
-    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=30),
+    # 30 minutes in production; on a local machine a demo must not be logged out halfway through
+    'ACCESS_TOKEN_LIFETIME': timedelta(hours=12) if os.getenv("LOCAL_DEV") == "1" else timedelta(minutes=30),
     'REFRESH_TOKEN_LIFETIME': timedelta(days=1),
     # 'ROTATE_REFRESH_TOKENS': False,
     # 'AUTH_HEADER_TYPES': ('Bearer',),
