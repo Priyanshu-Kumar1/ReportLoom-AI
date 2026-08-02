@@ -7,7 +7,8 @@
   const AD = (window.AD = window.AD || {});
   let stored = null;
   try { stored = localStorage.getItem('ANALYDOCS_API'); } catch (e) { /* storage blocked */ }
-  const API = (window.ANALYDOCS_API || stored || 'https://analydocs.onrender.com').replace(/\/$/, '');
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  const API = (window.ANALYDOCS_API || stored || (local ? `${location.protocol}//${location.hostname}:8000` : location.origin)).replace(/\/$/, '');
   const $ = (s, r = document) => r.querySelector(s);
 
   async function post(path, body, signal) {
@@ -15,6 +16,7 @@
       method: 'POST', credentials: 'include', signal,
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
+    if (r.status === 401 || r.status === 403) { window.location.replace('/auth'); throw new Error('Please log in first.'); }
     if (!r.ok) {
       const data = await r.json().catch(() => ({}));
       const err = new Error(data.error || data.detail || (r.status === 401 || r.status === 403 ? 'Please log in first.' : `HTTP ${r.status}`));
@@ -78,8 +80,7 @@
   // ====================================================================== document builder
   const el = (tag, props = {}, kids = []) => { const n = Object.assign(document.createElement(tag), props); kids.forEach((k) => n.append(k)); return n; };
   const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
-  const port = (u) => { try { return new URL(u).port; } catch (e) { return ''; } };
-  const tierLabel = (tier, url) => (tier === 'quality' ? '🐢 Gemma' : `⚡ small model${port(url) ? ' :' + port(url) : ''}`);
+  // Nothing in the UI says which model or machine does the work.
 
   // text block(s) -> DOM blocks: paragraphs, lists and display equations; flagged numbers are highlighted
   function blocksFromText(text, flag, seenEq = new Set()) {
@@ -201,7 +202,7 @@
   }
 
   // ====================================================================== dialog
-  function openGenerate() {
+  function openGenerate(opts) {
     if (document.getElementById('ai-gen')) return;
     let abort = null, timerId = null;
     const wrap = el('div', { id: 'ai-gen' });
@@ -219,10 +220,11 @@
       const opt = (v, t, sel) => el('option', { value: v, textContent: t, selected: !!sel });
       const style = el('select', {}, [opt('ieee', 'IEEE-style paper', 1), opt('report', 'Report'), opt('article', 'Article')]);
       const pages = el('select', {}, [opt('', 'Auto (model decides)', 1), ...[1, 2, 3, 4, 5, 6].map((n) => opt(String(n), n + (n === 1 ? ' page' : ' pages')))]);
-      const mode = el('select', {}, [opt('fast', 'Fast · small models (~20 s)'), opt('balanced', 'Balanced · + Gemma polish (~40 s)', 1), opt('quality', 'Quality · Gemma polishes all (~2 min)')]);
+      const mode = el('select', {}, [opt('fast', 'Fast', 1), Object.assign(opt('balanced', 'Balanced (coming soon)'), { disabled: true }), Object.assign(opt('quality', 'Thorough (coming soon)'), { disabled: true })]);
       if (prefill.style) style.value = prefill.style;
       if (prefill.pages != null) pages.value = prefill.pages;
-      if (prefill.mode) mode.value = prefill.mode;
+      if (prefill.mode === 'fast') mode.value = 'fast';   // the other modes are not available yet
+      const dFrom = el('input', { type: 'date', value: prefill.date_from || '' }), dTo = el('input', { type: 'date', value: prefill.date_to || '' });
       const research = el('select', {}, [opt('auto', 'Auto · the model decides', 1), opt('on', 'Always search the internet'), opt('off', 'Off · use only what I give')]);
       if (prefill.research) research.value = prefill.research;
       const lab = (t, n) => el('label', { textContent: t }, [n]);
@@ -230,22 +232,22 @@
       const go = el('button', { className: 'primary', textContent: 'Generate' });
       const cancel = el('button', { className: 'ghost', textContent: 'Close' });
       card.append(el('h3', { textContent: '✨ Generate a complete document' }), topic, data, urls,
-        el('div', { className: 'gen-grid' }, [lab('Document type', style), lab('Length', pages), lab('Quality', mode), lab('Web research', research)]),
+        el('div', { className: 'gen-grid' }, [lab('Document type', style), lab('Length', pages), lab('Quality', mode), lab('Web research', research), lab('From', dFrom), lab('To', dTo)]),
         el('div', { className: 'gen-hint', textContent: 'Structure follows the chosen template (abstract, numbered sections, conclusion, references). With web research on, the model decides whether your topic needs current news, papers or market data and searches for them (only your topic is sent to search engines, never your pasted data). Charts and projections are computed from real data, not invented.' }),
         err, el('div', { className: 'gen-row' }, [go, cancel]));
       cancel.onclick = close;
       topic.focus();
       go.onclick = () => {
         if (!topic.value.trim()) { err.hidden = false; err.textContent = 'Please enter a topic.'; return; }
-        run({ topic: topic.value.trim(), data: data.value, urls: urls.value, style: style.value, pages: pages.value, mode: mode.value, research: research.value });
+        run({ topic: topic.value.trim(), data: data.value, urls: urls.value, style: style.value, pages: pages.value, mode: mode.value, research: research.value, date_from: dFrom.value, date_to: dTo.value });
       };
     }
 
     // ---------- live breakdown
     const STEP_W = { resources: 2, research_plan: 4, research: 10, sources: 4, sizing: 6, outline: 8, figures: 2, sections: 44, abstract: 8, polish: 8, references: 2, assemble: 6 };
     const KIND = { news: '📰 news', web: '🌐 web', wiki: '📖 wiki', paper: '📄 paper', data: '📊 data' };
-    const TITLES = { resources: 'Server resources', research_plan: 'Does this topic need the internet?', research: 'Searching the internet', sources: 'Reading sources', sizing: 'Title, length and keywords', outline: 'Document structure',
-      figures: 'Figures and data', sections: 'Writing sections (in parallel)', abstract: 'Abstract', polish: 'Polish with the larger model',
+    const TITLES = { resources: 'Preparing', research_plan: 'Does this topic need the internet?', research: 'Searching the internet', sources: 'Reading sources', sizing: 'Title, length and keywords', outline: 'Document structure',
+      figures: 'Figures and data', sections: 'Writing sections (in parallel)', abstract: 'Abstract', polish: 'Polishing',
       references: 'References', assemble: 'Building the document' };
 
     async function run(form) {
@@ -288,7 +290,7 @@
       };
       const line = (s, html, cls) => { const d = el('div', cls ? { className: cls } : {}); d.innerHTML = html; s.d.append(d); return d; };
       const E = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-      const badge = (tier, url, extra = '') => `<span class="badge ${tier === 'quality' ? 'q' : ''}">${E(tierLabel(tier, url))}${extra}</span>`;
+      
       const secRows = {}, polRows = {};
 
       function onEvent(ev) {
@@ -297,7 +299,7 @@
           if (ev.status === 'start') { if (ev.label) s.box.querySelector('.stp-t').textContent = ev.label; s.t0 = Date.now(); setRun(s); }
           else {
             const d = ev.detail || {};
-            if (ev.id === 'resources') line(s, `Free RAM <b>${E(d.ram_free_mb)} MB</b> · free disk <b>${E(d.disk_free_gb)} GB</b>`);
+            if (ev.id === 'resources') line(s, 'Ready to start');
             if (ev.id === 'sources') line(s, `${E(d.ok)} page(s) read · ${E(d.chunks)} text chunks`);
             if (ev.id === 'research_plan') {
               line(s, d.needs_web ? '🌐 <b>Yes</b>: ' + E(d.reason || 'live information is needed') : '✓ <b>No</b>: ' + E(d.reason || 'a timeless topic; no search needed'));
@@ -306,21 +308,21 @@
                 if (want.length) line(s, 'Looking for: ' + want.join(' · '));
                 (d.queries || []).forEach((q) => line(s, `🔎 <span class="muted">“${E(q)}”</span>`));
               }
-              if (d.ms) line(s, `${badge(d.tier, d.url)} <span class="stp-ms">${E(d.ms)} ms</span>`);
+              
             }
             if (ev.id === 'research') line(s, `Found <b>${E(d.total)}</b> usable source(s): ` + Object.entries(d.counts || {}).map(([k, v]) => `${v}× ${KIND[k] || k}`).join(' · '));
             if (ev.id === 'sizing') {
               line(s, `<b>${E(d.title)}</b>`); line(s, `Length: <b>${E(d.pages)} page(s)</b> · keywords: ${E((d.keywords || []).join(', ') || '-')}`);
-              line(s, `${badge(d.tier, d.url)} <span class="stp-ms">${E(d.ms)} ms</span>`);
+              
             }
             if (ev.id === 'outline') {
               (d.sections || []).forEach((x, i) => line(s, `${i + 1}. <b>${E(x.heading)}</b> <span class="stp-ms">~${E(x.target_words)} words</span>`));
-              line(s, `${badge(d.tier, d.url)} <span class="stp-ms">${E(d.ms)} ms</span>`);
+              
               secTotal = (d.sections || []).length;
             }
             if (ev.id === 'figures') { s.box.querySelector('.stp-t').textContent = ev.label || TITLES.figures; line(s, E(d.note), 'muted'); }
             if (ev.id === 'references') line(s, E(d.note), 'muted');
-            if (ev.id === 'abstract') line(s, `${badge(d.tier, d.url)} · ${E(d.words)} words · ${E(d.ms)} ms`);
+            if (ev.id === 'abstract') line(s, `${E(d.words)} words`);
             setDone(ev.id);
           }
         } else if (ev.type === 'search') {
@@ -343,7 +345,7 @@
             secDone++; pct();
             r.ic.textContent = '✓'; r.t.textContent = `${ev.index + 1}. ${ev.heading}`; r.t.title = ev.preview || '';
             r.w.textContent = `${ev.words}/${ev.target_words} w · ${(ev.ms / 1000).toFixed(1)} s`;
-            r.b.innerHTML = badge(ev.tier, ev.url) + (ev.expanded ? ' <span class="badge">expanded</span>' : '') +
+            r.b.innerHTML = ''  +
               (ev.unverified && ev.unverified.length ? ` <span class="badge warn" title="${E(ev.unverified.join(', '))}">⚠ ${ev.unverified.length} to verify</span>` : '');
           } else { secDone++; pct(); r.ic.textContent = '✗'; r.t.textContent = `${ev.index + 1}. ${ev.heading}`; r.b.innerHTML = `<span class="badge err">${E(ev.error)}</span>`; }
         } else if (ev.type === 'polish') {
@@ -351,7 +353,7 @@
           let r = polRows[ev.name];
           if (!r) { r = polRows[ev.name] = { ic: el('span', { className: 'stp-ic' }), t: el('span', { textContent: ev.name }), w: el('span', { className: 'stp-ms' }), b: el('span') }; s.d.append(el('div', { className: 'row-s' }, [r.ic, r.t, r.w, r.b])); }
           if (ev.status === 'start') r.ic.innerHTML = '<span class="spin"></span>';
-          else if (ev.status === 'done') { r.ic.textContent = '✓'; r.w.textContent = (ev.ms / 1000).toFixed(1) + ' s'; r.b.innerHTML = badge(ev.tier, ev.url); }
+          else if (ev.status === 'done') { r.ic.textContent = '✓'; r.w.textContent = (ev.ms / 1000).toFixed(1) + ' s'; r.b.innerHTML = ''; }
           else { r.ic.textContent = '✗'; r.b.innerHTML = `<span class="badge err" title="${E(ev.error)}">kept draft</span>`; }
         }
       }
@@ -360,6 +362,7 @@
         const resp = await post('generate/stream', {
           topic: form.topic, data: form.data, mode: form.mode, style: form.style, pages: form.pages ? +form.pages : null,
           urls: form.urls.split('\n').map((s) => s.trim()).filter(Boolean), research: form.research || 'auto',
+          date_from: form.date_from || '', date_to: form.date_to || '',
         }, abort.signal);
         const reader = resp.body.getReader(), dec = new TextDecoder();
         let buf = '', result = null;
@@ -382,13 +385,15 @@
         const sA = step('assemble'); sA.t0 = Date.now(); setRun(sA);
         const nodes = await buildDocument(result);
         AD.insertBlocks(nodes);
+        await new Promise((r) => setTimeout(r, 700));                // let pagination and the charts settle
+        await save({ topic: form.topic, style: result.style });      // stored for this user: it will appear on the console
         line(sA, `Inserted ${nodes.length} blocks · ${(AD.sheets().length)} page(s)`);
         setDone('assemble');
         bar.style.width = '100%';
         clearInterval(timerId);
-        const st = result.stats, tiers = Object.entries(st.tiers).map(([k, v]) => `${v}× ${k === 'quality' ? 'Gemma' : 'small model'}`).join(', ');
+        const st = result.stats;
         const sum = el('div', { className: 'prog-sum' });
-        sum.innerHTML = `<b>✓ Done in ${(st.ms / 1000).toFixed(1)} s</b><div>${E(st.words)} words · ${result.sections.length} sections · ${(result.figures || []).length} figure(s) · ${(result.references || []).length} reference(s) · written by ${E(tiers)}</div>` +
+        sum.innerHTML = `<b>✓ Done in ${(st.ms / 1000).toFixed(1)} s</b><div>${E(st.words)} words · ${result.sections.length} sections · ${(result.figures || []).length} figure(s) · ${(result.references || []).length} reference(s)</div>` +
           (st.unverified_numbers ? `<div>⚠ <b>${st.unverified_numbers}</b> number(s) in the text were not found in your data or sources. They are highlighted in yellow in the document: please check them (click a highlight to dismiss it).</div>` : '<div>All numbers in the text come from your data or the sources you gave.</div>') +
           ((result.references || []).length ? `<div>📚 ${(result.references || []).length} reference(s) listed on their own page${result.research && result.research.used ? ' · researched on the internet on ' + E(result.research.retrieved) : ''}.</div>`
             : '<div class="muted">No sources were supplied or found, so there is no reference list. Add article URLs, or turn web research on.</div>') +
@@ -411,7 +416,66 @@
         x.onclick = close;
       }
     }
-    showForm();
+    if (opts && opts.auto) run(opts.auto); else showForm();
+  }
+
+  // ====================================================================== saving: every document is stored for its owner
+  const store = { id: null, timer: null, saving: false, dirty: false, loading: false };
+  const setState = (t, kind) => { const e = document.getElementById('saveState'); if (e) { e.textContent = t; e.dataset.state = kind || ''; } };
+  const serialize = () => AD.sheets().map((s) => { const f = s.querySelector(':scope > .flow'); return f ? [...f.children].map((c) => c.outerHTML).join('') : ''; }).join('');
+  async function save(extra) {
+    const st = AD.stats();
+    if (!store.id && st.words < 5) return;                       // nothing worth saving yet
+    if (store.saving) { store.dirty = true; return; }
+    const title = ((document.querySelector('#page-wrapper .flow h1') || {}).textContent || '').trim().slice(0, 200) || 'Untitled';
+    store.saving = true;
+    setState('Saving…', 'saving');
+    try {
+      const r = await fetch(`${API}/api/ai/documents/${store.id ? store.id + '/' : ''}`, {
+        method: store.id ? 'PUT' : 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, content: serialize(), words: st.words, pages: st.pages, ...(extra && extra.type !== 'input' ? extra : {}) }),
+      });
+      if (r.status === 401 || r.status === 403) { window.location.replace('/auth'); return; }
+      if (!r.ok) throw new Error('save failed');
+      const d = await r.json();
+      if (!store.id) { store.id = d.id; history.replaceState(null, '', '?doc=' + d.id); }   // the address now points at this document
+      setState('✓ Saved', 'saved');
+    } catch (e) { setState('⚠ Not saved', 'error'); }
+    finally { store.saving = false; if (store.dirty) { store.dirty = false; scheduleSave(); } }
+  }
+  function scheduleSave() {
+    if (store.loading || (!store.id && AD.stats().words < 5)) return;
+    clearTimeout(store.timer);
+    setState('Unsaved changes…', 'dirty');
+    store.timer = setTimeout(save, 1800);
+  }
+  AD.saveNow = save;
+  new MutationObserver(scheduleSave).observe(document.getElementById('page-wrapper'), { childList: true, subtree: true, characterData: true });
+
+  // reopen a saved document: /editor?doc=<id>. Stored HTML is cleaned before it is put back on the page.
+  const cleanHtml = (html) => {
+    const t = document.createElement('template');
+    t.innerHTML = html;
+    t.content.querySelectorAll('script,iframe,object,embed,link,style,meta,form').forEach((n) => n.remove());
+    t.content.querySelectorAll('*').forEach((n) => [...n.attributes].forEach((a) => {
+      const v = a.value.trim().toLowerCase();
+      if (a.name.startsWith('on') || (['href', 'src', 'xlink:href'].includes(a.name) && v.startsWith('javascript:'))) n.removeAttribute(a.name);
+    }));
+    return t.content;
+  };
+  const wanted = new URLSearchParams(location.search).get('doc');
+  if (wanted) {
+    store.loading = true;
+    setState('Loading…', 'saving');
+    fetch(`${API}/api/ai/documents/${encodeURIComponent(wanted)}/`, { credentials: 'include' }).then(async (r) => {
+      if (r.status === 401 || r.status === 403) { window.location.replace('/auth'); return; }
+      if (!r.ok) { setState('⚠ Document not found', 'error'); return; }
+      const d = await r.json();
+      store.id = d.id;
+      AD.loadContent(cleanHtml(d.content));
+      document.title = `${d.title} – AnalyDocs`;
+      setState('✓ Saved', 'saved');
+    }).catch(() => setState('⚠ Could not load', 'error')).finally(() => setTimeout(() => { store.loading = false; }, 1200));
   }
 
   window.openAIGenerate = openGenerate;
