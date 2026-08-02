@@ -479,4 +479,10 @@
   }
 
   window.openAIGenerate = openGenerate;
+
+  // Coming from the console page: generate straight away with what was entered there
+  try {
+    const raw = sessionStorage.getItem('ad_autogen');
+    if (raw) { sessionStorage.removeItem('ad_autogen'); setTimeout(() => openGenerate({ auto: JSON.parse(raw) }), 300); }
+  } catch (e) { /* no handoff */ }
 })();
