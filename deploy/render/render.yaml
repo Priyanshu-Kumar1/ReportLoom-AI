@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: analydocs
+    runtime: docker
+    plan: free
+    healthCheckPath: /auth
+    envVars:
+      - key: AI_FAST_URLS
+        value: https://api.groq.com/openai
+      - key: AI_API_MODEL
+        value: llama-3.1-8b-instant
+      - key: AI_API_KEY
+        sync: false            # entered once in the Render dashboard, never stored in git
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
