@@ -216,7 +216,7 @@ def size_document(topic, data, urls_ok, style, pages_req, chunks):
     kws = [str(k).strip() for k in (j.get("keywords") or []) if str(k).strip()][:6]
     math = bool(j["math"]) if "math" in j else bool(_MATHY.search(topic))
     return dict(title=str(j.get("title") or topic).strip()[:160], pages=pages, keywords=kws, math=math,
-                tier=r["tier"], url=r["url"], ms=r["ms"])
+                tier=r["tier"], model=r["model"], ms=r["ms"])
 
 
 def make_outline(topic, title, style, roles, budgets, data, chunks, focus=""):
@@ -251,7 +251,7 @@ def make_outline(topic, title, style, roles, budgets, data, chunks, focus=""):
                 o["heading"] = f"Part {i}"
             key = o["heading"].lower()
         seen.add(key)
-    return out, dict(tier=r["tier"], url=r["url"], ms=r["ms"])
+    return out, dict(tier=r["tier"], model=r["model"], ms=r["ms"])
 
 
 def write_section(ctx: dict, spec: dict, headings: list[str], chunks, fact_lines) -> dict:
@@ -277,6 +277,7 @@ def write_section(ctx: dict, spec: dict, headings: list[str], chunks, fact_lines
         f"Length: about {target} words (no more than {int(target * 1.2)}, at least {int(target * 0.8)}).\n"
         f"User data:\n{data[:3000] or '(none)'}\nNotes:\n{notes}{facts}{fig_note}{math_note}"
         + (FRESH_RULE.format(today=ctx["today"]) if ctx.get("researched") else "")
+        + (("\n" + ctx["period_note"]) if ctx.get("period_note") else "")
     )
     msgs = [{"role": "system", "content": WRITE_SYS}, {"role": "user", "content": user}]
     max_tok = min(1200, int(target * 1.8) + 80)
@@ -294,7 +295,7 @@ def write_section(ctx: dict, spec: dict, headings: list[str], chunks, fact_lines
             text, r, expanded = t2, r2, True
     text = _trim_to_budget(_clean_citations(text, len(ctx["source_list"])), target)
     text = auto_cite(text, hits, src_index)
-    return dict(heading=spec["heading"], role=spec["role"], text=text, words=_words(text), tier=r["tier"], url=r["url"],
+    return dict(heading=spec["heading"], role=spec["role"], text=text, words=_words(text), tier=r["tier"], model=r["model"],
                 ms=int((time.time() - t0) * 1000), fallbacks=r["fallbacks"], expanded=expanded,
                 cites=sorted({int(n) for n in re.findall(r"\[(\d{1,2})\]", text)}),
                 unverified=ungrounded_numbers(text, ctx["corpus"]))
@@ -309,7 +310,7 @@ def write_abstract(ctx, sections):
             f"no extra datasets, experiments or numbers.\n\nDocument content:\n{body}")
     r = router.chat_ex([{"role": "system", "content": "You write precise, self-contained abstracts. Use only facts present in the content."},
                         {"role": "user", "content": user}], prefer="fast", max_tokens=380, temperature=0.3)
-    return dict(text=_clean_text(r["text"]).replace("\n", " "), tier=r["tier"], url=r["url"], ms=r["ms"])
+    return dict(text=_clean_text(r["text"]).replace("\n", " "), tier=r["tier"], model=r["model"], ms=r["ms"])
 
 
 def polish(text: str, what: str) -> dict:
@@ -318,12 +319,13 @@ def polish(text: str, what: str) -> dict:
                                        "[n] citation marker and LaTeX formula unchanged. Return only the revised text."},
          {"role": "user", "content": text}],
         prefer="quality", max_tokens=min(1400, int(_words(text) * 2) + 120), temperature=0.3)
-    return dict(text=_clean_text(r["text"]), tier=r["tier"], url=r["url"], ms=r["ms"])
+    return dict(text=_clean_text(r["text"]), tier=r["tier"], model=r["model"], ms=r["ms"])
 
 
 # ---------------------------------------------------------------------------------------------
 def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, mode: str = "balanced",
-                    style: str = "ieee", pages: int | None = None, research_mode: str = "auto"):
+                    style: str = "ieee", pages: int | None = None, research_mode: str = "auto",
+                    period: tuple | None = None):
     """Generator of event dicts. The final event is {"type": "done", "result": {...}}."""
     t_all = time.time()
     style = style if style in templates.STYLES else "ieee"
@@ -332,7 +334,7 @@ def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, m
     yield _ev("start", topic=topic, mode=mode, style=style, style_label=templates.STYLES[style]["label"],
               models=router.status())
 
-    yield _ev("step", id="resources", status="start", label="Checking server resources")
+    yield _ev("step", id="resources", status="start", label="Preparing")
     snap = guard.check()
     yield _ev("step", id="resources", status="done", detail=snap)
 
@@ -354,6 +356,7 @@ def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, m
     # ---- research: the model decides whether this topic needs the internet, then searches
     yield _ev("step", id="research_plan", status="start", label="Deciding whether the internet is needed")
     rplan = research.plan(topic, research_mode, llm=router)
+    rplan["period"] = period if period and period[0] else None
     yield _ev("step", id="research_plan", status="done", detail=rplan)
     research_sources, fx = [], None
     if rplan["needs_web"]:
@@ -398,6 +401,10 @@ def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, m
                  "the recent rise or dip (from the news notes), the outlook with scenarios, and the main risks.")
     elif researched:
         focus = "Use the most recent developments found in the notes and explain how they affect the topic."
+    period_note = ""
+    if period and period[0]:
+        period_note = f"Period of interest chosen by the user: {period[0]} to {period[1] or 'today'}."
+        focus = (focus + " " + period_note).strip()
 
     # ---- outline
     roles = market_roles(pages) if fx else templates.roles_for(style, pages)
@@ -416,7 +423,7 @@ def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, m
 
     corpus = "\n".join([topic, data, "\n".join(fact_lines)] + [c["text"] for c in chunks])
     ctx = dict(topic=topic, title=size["title"], data=data, style=style, source_list=source_list, figures=figures,
-               corpus=corpus, math=size.get("math", False), researched=researched, fx=bool(fx),
+               corpus=corpus, math=size.get("math", False), researched=researched, fx=bool(fx), period_note=period_note,
                today=run_date.strftime("%d %B %Y"))
     headings = [o["heading"] for o in outline]
 
@@ -467,19 +474,19 @@ def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, m
                               target_words=outline[i]["target_words"])
                 elif kind == "done":
                     sections[i] = val
-                    yield _ev("section", index=i, status="done", heading=val["heading"], tier=val["tier"], url=val["url"],
+                    yield _ev("section", index=i, status="done", heading=val["heading"], tier=val["tier"], model=val["model"],
                               ms=val["ms"], words=val["words"], target_words=outline[i]["target_words"],
                               expanded=val["expanded"], fallbacks=val["fallbacks"], preview=val["text"][:220],
                               unverified=val["unverified"])
                     if outline[i]["role"] in polish_roles and val["text"]:
                         if not polished_count:
-                            yield _ev("step", id="polish", status="start", label="Polishing key parts with the larger model (in the background)")
+                            yield _ev("step", id="polish", status="start", label="Polishing key parts (in the background)")
                         polished_count += 1
                         submit(("pol", i), polish_job(i, val["text"]))
                 else:
                     failures += 1
                     sections[i] = dict(heading=outline[i]["heading"], role=outline[i]["role"], text="", words=0, tier=None,
-                                       url=None, ms=0, fallbacks=[], expanded=False, cites=[], unverified=[], failed=str(val)[:200])
+                                       model=None, ms=0, fallbacks=[], expanded=False, cites=[], unverified=[], failed=str(val)[:200])
                     yield _ev("section", index=i, status="failed", heading=outline[i]["heading"], error=str(val)[:200])
             else:  # background polish of a finished section
                 name = outline[i]["heading"]
@@ -491,7 +498,7 @@ def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, m
                         sections[i]["words"] = _words(sections[i]["text"])
                         sections[i]["tier"], sections[i]["polished"] = val["tier"], True
                         sections[i]["unverified"] = ungrounded_numbers(sections[i]["text"], corpus)
-                    yield _ev("polish", status="done", name=name, tier=val["tier"], url=val["url"], ms=val["ms"],
+                    yield _ev("polish", status="done", name=name, tier=val["tier"], model=val["model"], ms=val["ms"],
                               unverified=sections[i]["unverified"])
                 else:
                     polished_count -= 1
@@ -505,7 +512,7 @@ def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, m
     # ---- abstract (needs the finished sections)
     yield _ev("step", id="abstract", status="start", label=f"Writing the {templates.STYLES[style]['abstract_label'].lower()}")
     ab = write_abstract(ctx, [s for s in sections if s["text"]])
-    yield _ev("step", id="abstract", status="done", detail=dict(tier=ab["tier"], url=ab["url"], ms=ab["ms"], words=_words(ab["text"])))
+    yield _ev("step", id="abstract", status="done", detail=dict(tier=ab["tier"], model=ab["model"], ms=ab["ms"], words=_words(ab["text"])))
     abstract = ab["text"]
 
     # ---- the abstract is the most visible part, so the larger model polishes it last (sections were
@@ -515,7 +522,7 @@ def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, m
         try:
             pa = polish(abstract, "abstract")
             abstract = pa["text"] or abstract
-            yield _ev("polish", status="done", name=templates.STYLES[style]["abstract_label"], tier=pa["tier"], url=pa["url"], ms=pa["ms"])
+            yield _ev("polish", status="done", name=templates.STYLES[style]["abstract_label"], tier=pa["tier"], model=pa["model"], ms=pa["ms"])
         except Exception as e:  # noqa: BLE001 - the fast draft stays
             yield _ev("polish", status="failed", name=templates.STYLES[style]["abstract_label"], error=str(e)[:160])
         yield _ev("step", id="polish", status="done", detail=dict(parts=polished_count + 1))
@@ -561,10 +568,11 @@ def generate_stream(topic: str, data: str = "", urls: list[str] | None = None, m
 
 
 def generate(topic: str, data: str = "", urls: list[str] | None = None, mode: str = "balanced",
-             style: str = "ieee", pages: int | None = None, research_mode: str = "auto") -> dict:
+             style: str = "ieee", pages: int | None = None, research_mode: str = "auto",
+             period: tuple | None = None) -> dict:
     """Blocking wrapper: returns the final result (errors propagate as exceptions)."""
     result = None
-    for ev in generate_stream(topic, data, urls, mode, style, pages, research_mode):
+    for ev in generate_stream(topic, data, urls, mode, style, pages, research_mode, period):
         if ev["type"] == "done":
             result = ev["result"]
     return result

@@ -89,7 +89,7 @@ def plan(topic: str, mode: str = "auto", llm=None) -> dict:
     heur_web = bool(RECENT.search(topic)) or bool(pair)
     heur_papers = bool(PAPERS.search(topic))
     out = dict(needs_web=heur_web, news=bool(pair) or bool(RECENT.search(topic)), papers=heur_papers, fx=pair,
-               queries=[], reason="", tier=None, url=None, ms=0, mode=mode, finance=bool(FINANCE.search(topic)) or bool(pair))
+               queries=[], reason="", tier=None, model=None, ms=0, mode=mode, finance=bool(FINANCE.search(topic)) or bool(pair))
     if mode == "off":
         return {**out, "needs_web": False, "news": False, "papers": False, "fx": None, "reason": "Web research is switched off."}
     try:
@@ -98,7 +98,7 @@ def plan(topic: str, mode: str = "auto", llm=None) -> dict:
                            prefer="fast", max_tokens=220, temperature=0.1)
         m = re.search(r"\{.*\}", r["text"], re.S)
         j = json.loads(m.group(0)) if m else {}
-        out.update(tier=r["tier"], url=r["url"], ms=r["ms"])
+        out.update(tier=r["tier"], model=r["model"], ms=r["ms"])
         out["needs_web"] = bool(j.get("needs_web", heur_web)) or heur_web      # the heuristics can only add research, never remove it
         out["news"] = bool(j.get("news", out["news"])) or out["news"]
         out["papers"] = bool(j.get("papers", heur_papers)) or heur_papers
@@ -261,10 +261,17 @@ def gather(plan_: dict, topic: str):
     if not plan_["needs_web"]:
         return
     qs = plan_["queries"] or [topic]
+    period = plan_.get("period")
+    news_days = NEWS_DAYS
+    if period and period[0]:                       # look back as far as the user's period starts (2 weeks to 2 years)
+        try:
+            news_days = max(14, min(730, (today() - datetime.date.fromisoformat(period[0])).days + 7))
+        except ValueError:
+            pass
     jobs = []
     for q in qs:
         if plan_["news"] or plan_["fx"]:
-            jobs.append(("news", q, lambda q=q: search_news(q)))
+            jobs.append(("news", q, lambda q=q: search_news(q, days=news_days)))
         jobs.append(("web", q, lambda q=q: search_web(q)))
     if plan_["papers"]:
         jobs.append(("paper", qs[0], lambda: search_papers(qs[0])))
@@ -273,7 +280,7 @@ def gather(plan_: dict, topic: str):
     jobs.append(("wiki", wiki_q[0], lambda: search_wiki(wiki_q[0])))
     fx_job = None
     if plan_["fx"]:
-        fx_job = ("data", "/".join(plan_["fx"]), lambda: market.fetch_fx(*plan_["fx"]))
+        fx_job = ("data", "/".join(plan_["fx"]), lambda: market.fetch_fx(plan_["fx"][0], plan_["fx"][1], period=period))
 
     found: dict[str, list] = {"news": [], "web": [], "paper": [], "wiki": []}
     fx = None
