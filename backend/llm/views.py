@@ -15,7 +15,17 @@ if os.getenv("ENV") != "RENDER":
     load_dotenv(os.path.join(os.path.dirname(__file__), '.env'))
 
 # Just provide your Space ID here
-manager = HuggingFaceSpaceManager(space_id="Priyanshukr-1/openhermes_mistral_API")
+class _LazyManager:
+    """Created on first use, so the server still starts on machines that have no HF_TOKEN (e.g. the hosted demo)."""
+    _real = None
+
+    def __getattr__(self, name):
+        if _LazyManager._real is None:
+            _LazyManager._real = HuggingFaceSpaceManager(space_id="Priyanshukr-1/openhermes_mistral_API")
+        return getattr(_LazyManager._real, name)
+
+
+manager = _LazyManager()
 
 
 class PauseSpace(APIView):
