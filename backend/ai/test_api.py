@@ -206,3 +206,51 @@ class AIApiTests(SimpleTestCase):
         self.assertIn(self.client.post("/api/ai/documents/", {"title": "x"}, format="json").status_code, (401, 403))
 
 
+class DocumentStorageTests(TestCase):
+    """Saved documents live in the database: each user sees only their own."""
+
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+        User = get_user_model()
+        self.alice = User.objects.create_user(username="alice", password="pw-alice-1")
+        self.bob = User.objects.create_user(username="bob", password="pw-bob-1")
+        self.api = APIClient()
+
+    def _as(self, user):
+        self.api.force_authenticate(user=user)
+
+    def test_create_list_open_update_delete(self):
+        self._as(self.alice)
+        r = self.api.post("/api/ai/documents/", {"title": "Report A", "topic": "INR", "style": "ieee", "content": "<h1>Report A</h1>", "words": 120, "pages": 2}, format="json")
+        self.assertEqual(r.status_code, 201)
+        doc_id = r.json()["id"]
+        self.assertEqual([d["title"] for d in self.api.get("/api/ai/documents/").json()], ["Report A"])
+        self.assertNotIn("content", self.api.get("/api/ai/documents/").json()[0])            # the list stays light
+        self.assertEqual(self.api.get(f"/api/ai/documents/{doc_id}/").json()["content"], "<h1>Report A</h1>")
+        r = self.api.put(f"/api/ai/documents/{doc_id}/", {"title": "Report A v2", "content": "<p>changed</p>", "words": 5}, format="json")
+        self.assertEqual(r.json()["title"], "Report A v2")
+        self.assertEqual(self.api.get(f"/api/ai/documents/{doc_id}/").json()["content"], "<p>changed</p>")
+        self.assertEqual(self.api.delete(f"/api/ai/documents/{doc_id}/").status_code, 204)
+        self.assertEqual(self.api.get("/api/ai/documents/").json(), [])
+
+    def test_users_cannot_see_or_touch_each_others_documents(self):
+        self._as(self.alice)
+        doc_id = self.api.post("/api/ai/documents/", {"title": "Private", "content": "secret"}, format="json").json()["id"]
+        self._as(self.bob)
+        self.assertEqual(self.api.get("/api/ai/documents/").json(), [])
+        self.assertEqual(self.api.get(f"/api/ai/documents/{doc_id}/").status_code, 404)
+        self.assertEqual(self.api.put(f"/api/ai/documents/{doc_id}/", {"title": "hacked"}, format="json").status_code, 404)
+        self.assertEqual(self.api.delete(f"/api/ai/documents/{doc_id}/").status_code, 404)
+        self._as(self.alice)
+        self.assertEqual(self.api.get(f"/api/ai/documents/{doc_id}/").json()["title"], "Private")      # untouched
+
+    def test_limits_and_bad_input(self):
+        self._as(self.alice)
+        too_big = self.api.post("/api/ai/documents/", {"title": "Big", "content": "x" * (8 * 1024 * 1024 + 1)}, format="json")
+        self.assertEqual(too_big.status_code, 400)
+        r = self.api.post("/api/ai/documents/", {"title": "t" * 500, "words": "many", "pages": 99999}, format="json")
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(len(r.json()["title"]), 200)
+        self.assertEqual(r.json()["pages"], 500)
+        self.assertEqual(self.api.get("/api/ai/documents/00000000-0000-0000-0000-000000000000/").status_code, 404)
+
