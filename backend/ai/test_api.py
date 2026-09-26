@@ -6,7 +6,7 @@ import json
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 from rest_framework.test import APIClient
 
 from ai import autocomplete, pipeline
@@ -21,7 +21,7 @@ class AIApiTests(SimpleTestCase):
         fast_url, cls.fast_calls, cls.s1 = make_server("fast")
         q_url, cls.q_calls, cls.s2 = make_server("gemma", delay=0.1)
         cls.router = ModelRouter()
-        cls.router.fast, cls.router.quality = [Endpoint(fast_url, "fast")], [Endpoint(q_url, "quality")]
+        cls.router.fast, cls.router.quality = [Endpoint(fast_url, "fast", "fast-1")], [Endpoint(q_url, "quality", "quality-1")]
 
     @classmethod
     def tearDownClass(cls):
@@ -44,8 +44,7 @@ class AIApiTests(SimpleTestCase):
         with patch("ai.views.router", self.router):
             r = self.client.get("/api/ai/status/")
         self.assertEqual(r.status_code, 200)
-        self.assertTrue(r.json()["models"]["fast"][0]["up"])
-        self.assertIn("ram_free_mb", r.json()["resources"])
+        self.assertEqual(r.json(), {"ready": True})        # only "can the AI answer?", nothing about models or machines
 
     def test_generate_returns_a_structured_document(self):
         self._login()
@@ -106,3 +105,104 @@ class AIApiTests(SimpleTestCase):
             events = [json.loads(l) for l in b"".join(r.streaming_content).decode().splitlines()]
         self.assertEqual(events[-1]["type"], "error")
         self.assertEqual(events[-1]["code"], "no_model")
+
+    # ------------------------------------------------------------------ nothing about the model servers reaches a client
+    def _addresses(self):
+        from urllib.parse import urlparse
+        out = []
+        for ep in self.router.fast + self.router.quality:
+            u = urlparse(ep.url)
+            out += [ep.url, u.netloc, u.hostname, str(u.port)]
+        return out
+
+    def _assert_clean(self, text: str):
+        for a in self._addresses():
+            self.assertNotIn(a, text, f"model address {a!r} leaked to the client")
+
+    def test_every_ai_endpoint_requires_login(self):
+        for method, path in (("get", "status"), ("post", "autocomplete"), ("post", "generate"), ("post", "generate/stream")):
+            r = getattr(self.client, method)(f"/api/ai/{path}/", {"topic": "x", "before": "x" * 40}, format="json") if method == "post" else self.client.get(f"/api/ai/{path}/")
+            self.assertIn(r.status_code, (401, 403), f"{path} must require authentication")
+
+    def test_status_shows_labels_only(self):
+        self._login()
+        with patch("ai.views.router", self.router):
+            body = self.client.get("/api/ai/status/").content.decode()
+        self._assert_clean(body)
+        for word in ("fast", "quality", "tier", "model", "latency", "ram_", "disk_"):
+            self.assertNotIn(word, body.lower(), f"{word!r} must not appear in the status response")
+
+    def test_stream_and_blocking_responses_contain_no_model_address(self):
+        self._login()
+        with patch.object(pipeline, "router", self.router), patch("ai.views.router", self.router):
+            streamed = b"".join(self.client.post("/api/ai/generate/stream/", {"topic": "Solar power", "mode": "balanced"}, format="json").streaming_content).decode()
+            blocking = self.client.post("/api/ai/generate/", {"topic": "Solar power", "mode": "fast"}, format="json").content.decode()
+        self._assert_clean(streamed)
+        self._assert_clean(blocking)
+        # nothing about how the AI works: no model names or aliases, tiers, retries, or server resource figures
+        for text in (streamed, blocking):
+            for key in ('"model"', '"models"', '"tier"', '"tiers"', '"plan_tier"', '"fallbacks"', '"latency_ms"', '"ram_free_mb"', '"disk_free_gb"'):
+                self.assertNotIn(key, text, f"{key} leaked to the client")
+            for word in ("fast-1", "quality-1", "qwen"):
+                self.assertNotIn(word, text.lower())
+
+    def test_error_responses_do_not_reveal_addresses(self):
+        self._login()
+        dead = ModelRouter()
+        dead.fast = [Endpoint("http://127.0.0.1:9", "fast", "fast-1")]       # nothing listens there
+        dead.quality = []
+        with patch.object(pipeline, "router", dead), patch("ai.views.router", dead):
+            blocking = self.client.post("/api/ai/generate/", {"topic": "x", "mode": "fast"}, format="json")
+            events = b"".join(self.client.post("/api/ai/generate/stream/", {"topic": "x", "mode": "fast"}, format="json").streaming_content).decode()
+        for text in (blocking.content.decode(), events):
+            self.assertNotIn("127.0.0.1", text)
+            self.assertNotIn(":9", text.replace("code", ""))
+        self.assertEqual(blocking.status_code, 503)
+        self.assertEqual(blocking.json()["code"], "no_model")
+        self.assertNotIn("detail", blocking.json())
+
+    def test_scrub_removes_every_form_of_the_address(self):
+        from ai.views import scrub
+        with patch("ai.views.router", self.router):
+            ep = self.router.fast[0]
+            from urllib.parse import urlparse
+            host = urlparse(ep.url).netloc
+            self.assertEqual(scrub(f"see {ep.url}/health and {host} ok"), "see [model]/health and [model] ok")
+
+    # ------------------------------------------------------------------ dropped data files and the period
+    def test_extract_requires_login_and_files(self):
+        self.assertIn(self.client.post("/api/ai/extract/", {}, format="multipart").status_code, (401, 403))
+        self._login()
+        self.assertEqual(self.client.post("/api/ai/extract/", {}, format="multipart").status_code, 400)
+
+    def test_extract_reads_uploaded_files(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        self._login()
+        csv_bytes = b"year,revenue" + bytes([10]) + b"2020,10" + bytes([10]) + b"2021,14" + bytes([10])
+        r = self.client.post("/api/ai/extract/", {"files": [SimpleUploadedFile("sales.csv", csv_bytes),
+                                                           SimpleUploadedFile("virus.exe", b"MZ")]}, format="multipart")
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertIn("[File: sales.csv]", body["text"])
+        self.assertIn("2021,14", body["text"])
+        self.assertEqual([f["ok"] for f in body["files"]], [True, False])
+
+    def test_generate_accepts_a_period_and_ignores_bad_dates(self):
+        self._login()
+        with patch.object(pipeline, "router", self.router):
+            ok = self.client.post("/api/ai/generate/", {"topic": "Solar power", "mode": "fast", "date_from": "2026-06-30", "date_to": "2026-01-01"}, format="json")
+            bad = self.client.post("/api/ai/generate/", {"topic": "Solar power", "mode": "fast", "date_from": "garbage"}, format="json")
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(bad.status_code, 200)
+
+    # ------------------------------------------------------------------ saved documents
+    def _user(self, name):
+        from django.contrib.auth import get_user_model
+        User = get_user_model()
+        return User.objects.filter(username=name).first() or User.objects.create_user(username=name, password="x" + name * 3)
+
+    def test_documents_require_login(self):
+        self.assertIn(self.client.get("/api/ai/documents/").status_code, (401, 403))
+        self.assertIn(self.client.post("/api/ai/documents/", {"title": "x"}, format="json").status_code, (401, 403))
+
+
