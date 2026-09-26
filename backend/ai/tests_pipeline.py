@@ -211,7 +211,7 @@ def test_event_stream_reports_every_step_in_order(stack):
     starts = [e for e in evs if e["type"] == "section" and e["status"] == "start"]
     dones = [e for e in evs if e["type"] == "section" and e["status"] == "done"]
     assert len(starts) == len(dones) == 5
-    assert all(d["tier"] and d["url"] and d["ms"] >= 0 and d["words"] > 0 for d in dones)
+    assert all(d["tier"] and d["model"] and d["ms"] >= 0 and d["words"] > 0 for d in dones)
     assert [e["status"] for e in evs if e["type"] == "polish"].count("done") == 3
 
 

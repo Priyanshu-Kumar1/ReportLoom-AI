@@ -179,7 +179,7 @@ def test_gather_collects_reads_pages_and_caps_sources(monkeypatch):
     monkeypatch.setattr(research, "search_wiki", lambda q, **k: [dict(kind="wiki", title="Indian rupee", url="https://en.wikipedia.org/wiki/X", publisher="Wikipedia", date="", snippet="w" * 60, text="w" * 60)])
     monkeypatch.setattr(research, "search_papers", lambda q, **k: [dict(kind="paper", title="P", url="https://doi.org/1", publisher="Crossref", date="2020-01-01", snippet="abstract " * 20, authors=["A B"], venue="J", doi="1")])
     monkeypatch.setattr(web, "fetch_text", lambda url: {"ok": url.startswith("https://n"), "text": "full article " * 60, "ms": 5, "url": url})
-    monkeypatch.setattr(market, "fetch_fx", lambda b, q: fake_fx())
+    monkeypatch.setattr(market, "fetch_fx", lambda b, q, **k: fake_fx())
     plan = dict(needs_web=True, news=True, papers=True, fx=("USD", "INR"), queries=["usd inr"])
     events = list(research.gather(plan, "USD vs INR"))
     searches = [i for k, i in events if k == "search"]
@@ -370,7 +370,7 @@ def test_off_topic_sources_are_dropped_for_a_currency_pair(monkeypatch):
     monkeypatch.setattr(research, "search_web", lambda q, **k: [])
     monkeypatch.setattr(research, "search_papers", lambda q, **k: [])
     monkeypatch.setattr(research, "search_wiki", lambda q, **k: [film, good])
-    monkeypatch.setattr(market, "fetch_fx", lambda b, q: None)
+    monkeypatch.setattr(market, "fetch_fx", lambda b, q, **k: None)
     ev = list(research.gather(dict(needs_web=True, news=True, papers=False, fx=("USD", "INR"), queries=["usd inr"]), "INR versus USD"))
     assert [i["title"] for k, i in ev if k == "source"] == ["Indian rupee"]
 
@@ -381,7 +381,7 @@ def test_wikipedia_is_queried_by_currency_name_not_by_the_news_query(monkeypatch
     monkeypatch.setattr(research, "search_web", lambda q, **k: [])
     monkeypatch.setattr(research, "search_papers", lambda q, **k: [])
     monkeypatch.setattr(research, "search_wiki", lambda q, **k: asked.append(q) or [])
-    monkeypatch.setattr(market, "fetch_fx", lambda b, q: None)
+    monkeypatch.setattr(market, "fetch_fx", lambda b, q, **k: None)
     list(research.gather(dict(needs_web=True, news=True, papers=False, fx=("USD", "INR"), queries=["latest INR to USD exchange rate"]), "INR versus USD"))
     assert asked == ["Indian rupee"]
 
@@ -437,3 +437,106 @@ def test_currency_document_structure_end_to_end(monkeypatch):
     assert "Drivers Behind the Recent Rise and Dip" in heads and "Outlook and Scenarios" in heads and "Recent Movement and Current Level" in heads
     assert heads[0] == "Introduction" and heads[-1] == "Conclusion"
     srv.shutdown()
+
+
+# --------------------------------------------------------------------------- dropped data files
+def _make_pdf(text: str) -> bytes:
+    """A valid one-page PDF with a proper cross-reference table (built by hand, no extra library needed)."""
+    stream = f"BT /F1 12 Tf 20 100 Td ({text}) Tj ET".encode()
+    objs = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+            b"<</Length %d>>\nstream\n" % len(stream) + stream + b"\nendstream", b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
+    out, offsets = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + o + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode() + b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    return out + f"trailer\n<</Size {len(objs) + 1}/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF".encode()
+
+
+def test_text_formats_are_read():
+    from ai import files
+    assert files.extract("a.csv", b"year,value\n2020,10\n2021,12\n").startswith("year,value")
+    assert files.extract("n.txt", "café notes".encode("utf-8")) == "café notes"
+    assert files.extract("n.md", b"# Title\ntext").startswith("# Title")
+    assert '"a": 1' in files.extract("d.json", b'{"a":1}')
+    assert "caf" in files.extract("old.txt", "café".encode("cp1252"))             # legacy Windows encoding
+
+
+def test_xlsx_docx_and_pdf_are_read():
+    import io
+    import docx
+    import openpyxl
+    from ai import files
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Sales"
+    ws.append(["year", "revenue"]); ws.append([2020, 10]); ws.append([2021, 14])
+    buf = io.BytesIO(); wb.save(buf)
+    out = files.extract("s.xlsx", buf.getvalue())
+    assert "[Sheet: Sales]" in out and "2021,14" in out
+    d = docx.Document(); d.add_paragraph("Quarterly report text"); t = d.add_table(rows=1, cols=2); t.rows[0].cells[0].text = "A"; t.rows[0].cells[1].text = "B"
+    buf = io.BytesIO(); d.save(buf)
+    assert "Quarterly report text" in files.extract("r.docx", buf.getvalue())
+    assert "Hello PDF" in files.extract("p.pdf", _make_pdf("Hello PDF"))
+
+
+def test_bad_files_are_reported_not_fatal():
+    from ai import files
+    res = files.extract_many([("ok.txt", b"fine data here"), ("evil.exe", b"MZ"), ("empty.txt", b"   "), ("broken.pdf", b"not a pdf"), ("big.txt", b"x" * (files.MAX_BYTES + 1))])
+    by = {f["name"]: f for f in res["files"]}
+    assert by["ok.txt"]["ok"] and "[File: ok.txt]" in res["text"] and "fine data here" in res["text"]
+    assert not by["evil.exe"]["ok"] and "not supported" in by["evil.exe"]["error"]
+    assert not by["empty.txt"]["ok"] and "no readable text" in by["empty.txt"]["error"]
+    assert not by["broken.pdf"]["ok"] and "could not be read" in by["broken.pdf"]["error"]
+    assert not by["big.txt"]["ok"] and "MB" in by["big.txt"]["error"]
+
+
+def test_only_the_first_five_files_are_used_and_text_is_capped():
+    from ai import files
+    res = files.extract_many([(f"f{i}.txt", b"y" * 20000) for i in range(7)])
+    assert sum(f["ok"] for f in res["files"]) == files.MAX_FILES and all(f["chars"] <= files.MAX_CHARS_PER_FILE for f in res["files"] if f["ok"])
+    assert "only the first 5" in res["files"][5]["error"]
+
+
+# --------------------------------------------------------------------------- the user's From / To period
+def test_period_sets_the_exchange_rate_window(monkeypatch):
+    seen = {}
+
+    def fake(url, params=None, headers=None, timeout=None):
+        seen["url"] = url
+        return Resp(b"", {"rates": {(datetime.date(2026, 3, 2) + datetime.timedelta(days=i)).isoformat(): {"INR": 90 + i * 0.1}
+                                    for i in range(60) if (datetime.date(2026, 3, 2) + datetime.timedelta(days=i)).weekday() < 5}})
+    monkeypatch.setattr(market.requests, "get", fake)
+    market.fetch_fx("USD", "INR", period=("2026-03-01", "2026-05-15"))
+    assert seen["url"].endswith("2026-03-01..2026-05-15")
+    market.fetch_fx("USD", "INR", period=("2026-05-01", "2026-05-10"))               # too short for statistics: widened backwards
+    assert seen["url"].endswith("..2026-05-10") and seen["url"].split("/")[-1].startswith("2026-03-26")
+    market.fetch_fx("USD", "INR", period=("not-a-date", ""))                          # bad input falls back to the default window
+    assert seen["url"].endswith(".." + TODAY.isoformat())
+
+
+def test_period_widens_the_news_search_window(monkeypatch):
+    days = {}
+    monkeypatch.setattr(research, "search_news", lambda q, **k: days.setdefault("d", k.get("days")) and [])
+    monkeypatch.setattr(research, "search_web", lambda q, **k: [])
+    monkeypatch.setattr(research, "search_wiki", lambda q, **k: [])
+    monkeypatch.setattr(market, "fetch_fx", lambda b, q, **k: None)
+    list(research.gather(dict(needs_web=True, news=True, papers=False, fx=None, queries=["q"], period=("2026-08-19", "")), "topic about rates"))
+    assert days["d"] == (TODAY - datetime.date(2026, 8, 19)).days + 7
+
+
+def test_the_writers_are_told_the_period(monkeypatch):
+    url, calls, srv = make_server("f")
+    monkeypatch.setattr(pipeline, "router", _router([url]))
+    pipeline.generate("Solar power", mode="fast", period=("2026-01-01", "2026-06-30"))
+    assert calls.prompts and all("Period of interest chosen by the user: 2026-01-01 to 2026-06-30." in p for p in calls.prompts)
+    srv.shutdown()
+
+
+def test_series_name_from_a_dropped_csv_is_readable():
+    from ai import charts
+    text = "Annual capacity from the ministry.\n\n[File: solar_capacity.csv]\nyear,solar_gw\n2019,30\n2020,36\n2021,49\n2022,63\n2023,73"
+    figs, _ = charts.build_figures(text, "x")
+    assert figs and figs[0]["series_name"] == "solar (GW)" and "year,solar_gw" not in figs[0]["caption"]
