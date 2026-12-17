@@ -59,16 +59,3 @@ certs/
 backend/ai/.cache/
 backend/ai/.env
 backend/db.local.sqlite3
-
-# Personal / private files - never commit
-*.pdf
-/*.md
-!/README.md
-*.sqlite3
-*.db
-*.key
-.env
-.env.*
-credentials*
-secrets*
-/analydocs-demo/

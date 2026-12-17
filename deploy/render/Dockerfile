@@ -1,4 +1,4 @@
-# AnalyDocs demo on Render (free web service): Django API + the exported website in one small container.
+# ReportLoom AI demo on Render (free web service): Django API + the exported website in one small container.
 # The language model is a hosted API called server-side (AI_API_KEY lives only in Render's environment).
 
 # ---- 1. build the Next.js site (static export) ----

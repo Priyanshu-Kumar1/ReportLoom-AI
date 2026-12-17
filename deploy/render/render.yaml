@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: analydocs
+    name: reportloom
     runtime: docker
     plan: free
     healthCheckPath: /auth

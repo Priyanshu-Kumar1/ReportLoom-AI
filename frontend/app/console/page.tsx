@@ -141,7 +141,7 @@ export default function ProjectPage() {
           <Image
             src={isDark ? '/assets/logo-dark.svg' : '/assets/logo-light.svg'}
             id="logo"
-            alt="AnalyDocs Logo"
+            alt="ReportLoom AI logo"
             width={77}
             height={45}
           />

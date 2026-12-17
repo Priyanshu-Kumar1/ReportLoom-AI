@@ -92,7 +92,7 @@ export default function EditorPage() {
     <>
       <div id="navbar">
         <a href="/console" className="logo" title="Back to the console">
-          <Image src="/assets/logo-light.svg" id="logo" alt="AnalyDocs Logo" width={140} height={36} />
+          <Image src="/assets/logo-light.svg" id="logo" alt="ReportLoom AI logo" width={140} height={36} />
         </a>
         <div className='page-size'>
           Page Size:

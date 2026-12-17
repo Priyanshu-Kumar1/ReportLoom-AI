@@ -24,7 +24,7 @@ from bs4 import BeautifulSoup
 from . import config, market, web
 from .router import NoModelAvailable, router
 
-HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; AnalyDocs-research/1.0)"}
+HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; ReportLoom-research/1.0)"}
 TIMEOUT = 10
 CAPS = {"news": 5, "web": 3, "wiki": 1, "paper": 4, "data": 1}
 NEWS_DAYS = 90

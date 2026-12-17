@@ -1,4 +1,4 @@
-// AnalyDocs editor core: page sheets + pagination, zoom, side panels, fonts, LaTeX equations,
+// ReportLoom editor core: page sheets + pagination, zoom, side panels, fonts, LaTeX equations,
 // and fixes for controls that did nothing. Loaded after editor.js / NavigationPanel.js / components.
 (() => {
   'use strict';

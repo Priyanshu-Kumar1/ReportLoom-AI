@@ -13,7 +13,7 @@ import numpy as np
 import requests
 
 API = "https://api.frankfurter.dev/v1"
-HEADERS = {"User-Agent": "AnalyDocs/1.0 (document research)"}
+HEADERS = {"User-Agent": "ReportLoom/1.0 (document research)"}
 TIMEOUT = 12
 
 # Currencies published by the ECB / Frankfurter

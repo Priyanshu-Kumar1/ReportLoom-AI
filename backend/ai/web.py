@@ -11,7 +11,7 @@ from bs4 import BeautifulSoup
 
 from . import config
 
-_UA = {"User-Agent": "AnalyDocsBot/1.0 (+document research)"}
+_UA = {"User-Agent": "ReportLoomBot/1.0 (+document research)"}
 _WORD = re.compile(r"[a-z0-9]{2,}")
 
 

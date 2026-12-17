@@ -6,7 +6,7 @@ import Script from 'next/script';
 const inter = Inter({ subsets: ['latin'] })
 
 export const metadata = {
-  title: 'AnalyDocs – Create intelligent documents with AI',
+  title: 'ReportLoom AI – Create intelligent documents with AI',
   description: 'Your AI-powered document builder',
 }
 

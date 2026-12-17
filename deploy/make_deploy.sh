@@ -1,9 +1,9 @@
 #!/bin/sh
 # Assemble a clean copy of the app for hosting (no resumes, keys, certificates, databases or model weights).
-#   sh deploy/make_deploy.sh [target-dir]      default: ../analydocs-demo
+#   sh deploy/make_deploy.sh [target-dir]      default: ../reportloom-demo
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-OUT="${1:-$ROOT/../analydocs-demo}"
+OUT="${1:-$ROOT/../reportloom-demo}"
 mkdir -p "$OUT"
 # keep the target's .git, replace everything else
 find "$OUT" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +

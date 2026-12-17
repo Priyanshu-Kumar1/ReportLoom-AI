@@ -1,4 +1,4 @@
-"""AnalyDocs AI configuration.
+"""ReportLoom AI configuration.
 
 Two model tiers:
   fast    - small, lightweight models (1B-4B GGUF on llama.cpp servers). Used for

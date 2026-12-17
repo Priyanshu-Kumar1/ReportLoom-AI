@@ -31,7 +31,7 @@ export default function Home() {
           <Image
             src={isDark ? '/assets/logo-dark.svg' : '/assets/logo-light.svg'}
             id="logo"
-            alt="AnalyDocs Logo"
+            alt="ReportLoom AI logo"
             width={150}
             height={50}
           />
@@ -89,7 +89,7 @@ export default function Home() {
         <a href="auth">Get started</a>
       </section>
 
-      <footer>&copy; 2025 AnalyDocs Inc. All rights reserved.</footer>
+      <footer>&copy; 2026 ReportLoom AI. All rights reserved.</footer>
     </>
   )
 }

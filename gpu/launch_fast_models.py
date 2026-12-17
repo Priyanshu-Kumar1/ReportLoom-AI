@@ -1,6 +1,6 @@
 """Run this as a SCRIPT inside a GPU Manager session (any free GPU except 7, which Gemma uses).
 
-It starts lightweight llama.cpp servers next to Gemma, so AnalyDocs can use them for
+It starts lightweight llama.cpp servers next to Gemma, so ReportLoom AI can use them for
 planning, autocomplete and parallel drafting while Gemma only does the slow polish pass.
 
   Session setup in GPU Manager: pick ONE free GPU, ➜ new script ➜ paste/run this file.
@@ -11,7 +11,7 @@ two of them fit on a single GPU with room to spare:
   fast-a  Qwen2.5-1.5B-Instruct  port 8010   autocomplete / planning (lowest latency)
   fast-b  Qwen2.5-3B-Instruct    port 8011   section drafting (better writing, still quick)
 
-Then in AnalyDocs set:  AI_FAST_URLS=http://<server>:8010,http://<server>:8011
+Then in ReportLoom AI set:  AI_FAST_URLS=http://<server>:8010,http://<server>:8011
                         AI_QUALITY_URL=http://<server>:8009   (Gemma)
 
 Resource safety: refuses to download when the server disk is nearly full, and caps context

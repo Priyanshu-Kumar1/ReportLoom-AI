@@ -16,7 +16,7 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("--username", default="demo")
         parser.add_argument("--password", default="Demo@12345")
-        parser.add_argument("--email", default="demo@analydocs.test")
+        parser.add_argument("--email", default="demo@reportloom.test")
 
     def handle(self, *args, **opts):
         user, created = User.objects.get_or_create(

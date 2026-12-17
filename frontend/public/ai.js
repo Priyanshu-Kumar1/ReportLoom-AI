@@ -1,4 +1,4 @@
-// AnalyDocs AI: autocomplete + "Generate document" dialog with a live step-by-step breakdown.
+// ReportLoom AI: autocomplete + "Generate document" dialog with a live step-by-step breakdown.
 // API base: window.ANALYDOCS_API, or localStorage "ANALYDOCS_API", or the hosted default.
 (() => {
   'use strict';
@@ -473,7 +473,7 @@
       const d = await r.json();
       store.id = d.id;
       AD.loadContent(cleanHtml(d.content));
-      document.title = `${d.title} – AnalyDocs`;
+      document.title = `${d.title} – ReportLoom AI`;
       setState('✓ Saved', 'saved');
     }).catch(() => setState('⚠ Could not load', 'error')).finally(() => setTimeout(() => { store.loading = false; }, 1200));
   }
